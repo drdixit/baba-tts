@@ -49,6 +49,28 @@ import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        internal fun formatAzureSummary(
+            region: String,
+            fallbackVoice: String,
+            key: String,
+            randomEnabled: Boolean,
+            selectedPoolVoices: List<String>
+        ): String {
+            val cleanRegion = region.trim().ifEmpty { AzureTtsClient.DEFAULT_REGION }
+            val cleanFallback = fallbackVoice.trim().ifEmpty { AzureTtsClient.DEFAULT_VOICE }
+            val cleanPool = AzureTtsClient.sanitizeVoiceList(selectedPoolVoices)
+            val keyState = if (key.isNotBlank()) "Key OK" else "No key"
+            val voiceDesc = when {
+                !randomEnabled -> cleanFallback
+                cleanPool.isEmpty() -> "$cleanFallback (fallback)"
+                cleanPool.size == 1 -> cleanPool[0]
+                else -> "${cleanPool.size} random voices"
+            }
+            return "$cleanRegion • $voiceDesc • $keyState"
+        }
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: SharedPreferences
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -57,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var previewThemeIndex: Int = 0
     private var askedNotificationPermission = false
     private var isUpdatingYouTubeUi = false
+    private var isUpdatingVoiceUi = false
     private var isYoutubeReceiverRegistered = false
 
     private val lookupExecutor = Executors.newSingleThreadExecutor()
@@ -257,11 +280,20 @@ class MainActivity : AppCompatActivity() {
             ?: AzureTtsClient.DEFAULT_VOICE
         val key = prefs.getString(FloatingOverlayService.PREF_AZURE_KEY, AzureTtsClient.DEFAULT_KEY)
             ?: AzureTtsClient.DEFAULT_KEY
+        val randomVoice = prefs.getBoolean(FloatingOverlayService.PREF_RANDOM_VOICE, true)
+        val savedPool = AzureTtsClient.parseVoicePool(
+            prefs.getString(FloatingOverlayService.PREF_AZURE_VOICES, null)
+        )
+
+        isUpdatingVoiceUi = true
+        binding.switchRandomVoice.isChecked = randomVoice
+        applyAzureVoicePoolSelectionToUi(savedPool, randomVoice)
+        isUpdatingVoiceUi = false
 
         binding.editAzureRegion.setText(region)
         binding.editAzureVoice.setText(voice)
         binding.editAzureKey.setText(key)
-        updateAzureSummary(region, voice, key)
+        updateAzureSummary(region, voice, key, randomVoice, savedPool)
 
         val savedFontSize = prefs.getString(FloatingOverlayService.PREF_FONT_SIZE, FloatingOverlayService.FONT_SIZE_MEDIUM)
             ?: FloatingOverlayService.FONT_SIZE_MEDIUM
@@ -325,9 +357,76 @@ class MainActivity : AppCompatActivity() {
         ) ?: BabaSpeechEngine.SYSTEM_LANG_HINGLISH
     }
 
-    private fun updateAzureSummary(region: String, voice: String, key: String) {
-        val keyState = if (key.isNotBlank()) "Key OK" else "No key"
-        binding.textAzureSummary.text = "$region • $voice • $keyState"
+    private val azureVoiceChipList by lazy {
+        listOf(
+            binding.chipVoiceMadhur,
+            binding.chipVoiceAnanya,
+            binding.chipVoiceSwara,
+            binding.chipVoicePrabhat,
+            binding.chipVoiceNeerja
+        ).zip(AzureTtsClient.DEFAULT_VOICE_POOL)
+    }
+
+    private fun azureVoiceChips(): List<Pair<com.google.android.material.chip.Chip, String>> = azureVoiceChipList
+
+    private fun getSelectedAzurePoolVoices(): List<String> {
+        return azureVoiceChips()
+            .filter { (chip, _) -> chip.isChecked }
+            .map { (_, voiceId) -> voiceId }
+    }
+
+    private fun applyRandomVoiceSectionUi(randomEnabled: Boolean) {
+        binding.textRandomVoiceSub.setText(
+            if (randomEnabled) R.string.sub_random_voice_on else R.string.sub_random_voice_off
+        )
+        binding.azureVoicePoolSection.alpha = if (randomEnabled) 1.0f else 0.72f
+    }
+
+    private fun applyAzureVoicePoolSelectionToUi(selectedVoices: List<String>, randomEnabled: Boolean) {
+        val selectedSet = AzureTtsClient.sanitizeVoiceList(selectedVoices).toSet()
+        for ((chip, voiceId) in azureVoiceChips()) {
+            chip.isChecked = voiceId in selectedSet
+        }
+        applyRandomVoiceSectionUi(randomEnabled)
+    }
+
+    private fun persistAndBroadcastVoicePool() {
+        val randomEnabled = binding.switchRandomVoice.isChecked
+        val selectedVoices = getSelectedAzurePoolVoices()
+        prefs.edit()
+            .putBoolean(FloatingOverlayService.PREF_RANDOM_VOICE, randomEnabled)
+            .putString(
+                FloatingOverlayService.PREF_AZURE_VOICES,
+                AzureTtsClient.serializeVoicePool(selectedVoices)
+            )
+            .apply()
+
+        applyRandomVoiceSectionUi(randomEnabled)
+
+        val savedRegion = prefs.getString(FloatingOverlayService.PREF_AZURE_REGION, AzureTtsClient.DEFAULT_REGION)
+            ?: AzureTtsClient.DEFAULT_REGION
+        val savedFallbackVoice = prefs.getString(FloatingOverlayService.PREF_AZURE_VOICE, AzureTtsClient.DEFAULT_VOICE)
+            ?: AzureTtsClient.DEFAULT_VOICE
+        val savedKey = prefs.getString(FloatingOverlayService.PREF_AZURE_KEY, AzureTtsClient.DEFAULT_KEY)
+            ?: AzureTtsClient.DEFAULT_KEY
+        updateAzureSummary(savedRegion, savedFallbackVoice, savedKey, randomEnabled, selectedVoices)
+        broadcastConfigUpdate(includeAzureFields = false)
+    }
+
+    private fun updateAzureSummary(
+        region: String,
+        voice: String,
+        key: String,
+        randomEnabled: Boolean = binding.switchRandomVoice.isChecked,
+        selectedVoices: List<String> = getSelectedAzurePoolVoices()
+    ) {
+        binding.textAzureSummary.text = formatAzureSummary(
+            region = region,
+            fallbackVoice = voice,
+            key = key,
+            randomEnabled = randomEnabled,
+            selectedPoolVoices = selectedVoices
+        )
     }
 
     private fun updateFontStyleCardSelection(selectedStyle: String) {
@@ -475,6 +574,26 @@ class MainActivity : AppCompatActivity() {
             binding.btnToggleAzureDetails.text = getString(
                 if (show) R.string.btn_hide_azure else R.string.btn_configure_azure
             )
+        }
+
+        binding.switchRandomVoice.setOnCheckedChangeListener { _, _ ->
+            if (isUpdatingVoiceUi) return@setOnCheckedChangeListener
+            persistAndBroadcastVoicePool()
+        }
+
+        for ((chip, _) in azureVoiceChips()) {
+            chip.setOnCheckedChangeListener { _, _ ->
+                if (isUpdatingVoiceUi) return@setOnCheckedChangeListener
+                persistAndBroadcastVoicePool()
+            }
+        }
+
+        binding.btnSelectAllVoices.setOnClickListener {
+            isUpdatingVoiceUi = true
+            binding.switchRandomVoice.isChecked = true
+            applyAzureVoicePoolSelectionToUi(AzureTtsClient.DEFAULT_VOICE_POOL, randomEnabled = true)
+            isUpdatingVoiceUi = false
+            persistAndBroadcastVoicePool()
         }
 
         binding.toggleFontSize.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -1008,6 +1127,11 @@ class MainActivity : AppCompatActivity() {
             action = FloatingOverlayService.ACTION_UPDATE_CONFIG
             putExtra(FloatingOverlayService.EXTRA_ENGINE, engine)
             putExtra(FloatingOverlayService.EXTRA_SYSTEM_TTS_LANG, getSelectedSystemLangMode())
+            putExtra(FloatingOverlayService.EXTRA_RANDOM_VOICE, binding.switchRandomVoice.isChecked)
+            putExtra(
+                FloatingOverlayService.EXTRA_AZURE_VOICES,
+                AzureTtsClient.serializeVoicePool(getSelectedAzurePoolVoices())
+            )
             putExtra(FloatingOverlayService.EXTRA_FONT_SIZE, fontSize)
             putExtra(FloatingOverlayService.EXTRA_FONT_STYLE, fontStyle)
             putExtra(FloatingOverlayService.EXTRA_ENABLE_YOUTUBE, ytEnabled)
@@ -1034,6 +1158,10 @@ class MainActivity : AppCompatActivity() {
             ?: AzureTtsClient.DEFAULT_REGION
         val voice = prefs.getString(FloatingOverlayService.PREF_AZURE_VOICE, AzureTtsClient.DEFAULT_VOICE)
             ?: AzureTtsClient.DEFAULT_VOICE
+        val randomVoice = prefs.getBoolean(FloatingOverlayService.PREF_RANDOM_VOICE, true)
+        val voicePool = AzureTtsClient.serializeVoicePool(
+            AzureTtsClient.parseVoicePool(prefs.getString(FloatingOverlayService.PREF_AZURE_VOICES, null))
+        )
         val fontSize = getSelectedFontSize()
         val fontStyle = getSelectedFontStyle()
         val ytEnabled = prefs.getBoolean(FloatingOverlayService.PREF_ENABLE_YOUTUBE, false)
@@ -1045,6 +1173,8 @@ class MainActivity : AppCompatActivity() {
             action = FloatingOverlayService.ACTION_START
             putExtra(FloatingOverlayService.EXTRA_ENGINE, engine)
             putExtra(FloatingOverlayService.EXTRA_SYSTEM_TTS_LANG, getSelectedSystemLangMode())
+            putExtra(FloatingOverlayService.EXTRA_RANDOM_VOICE, randomVoice)
+            putExtra(FloatingOverlayService.EXTRA_AZURE_VOICES, voicePool)
             putExtra(FloatingOverlayService.EXTRA_KEY, key)
             putExtra(FloatingOverlayService.EXTRA_REGION, region)
             putExtra(FloatingOverlayService.EXTRA_VOICE, voice)

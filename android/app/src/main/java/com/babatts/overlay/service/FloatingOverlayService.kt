@@ -22,8 +22,10 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
@@ -33,6 +35,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
 import com.babatts.overlay.R
 import com.babatts.overlay.model.ChatMessage
 import com.babatts.overlay.model.WordBoundary
@@ -60,6 +63,19 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         val endBoundaryIndex: Int
     )
 
+    internal enum class TouchMode {
+        PENDING,
+        SWIPING,
+        DRAGGING,
+        IGNORED
+    }
+
+    internal enum class SwipeReleaseAction {
+        NONE,
+        SKIP_ACTIVE,
+        DISMISS_EXPANDED
+    }
+
     companion object {
         const val TAG = "FloatingOverlayService"
         const val CHANNEL_ID = "baba_overlay_channel"
@@ -74,6 +90,8 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         const val PREF_AZURE_KEY = "overlay_azure_key"
         const val PREF_AZURE_REGION = "overlay_azure_region"
         const val PREF_AZURE_VOICE = "overlay_azure_voice"
+        const val PREF_AZURE_VOICES = "overlay_azure_voices"
+        const val PREF_RANDOM_VOICE = "overlay_random_voice"
         const val PREF_ENABLE_YOUTUBE = "overlay_enable_youtube"
         const val PREF_YT_CHANNEL_ID = "overlay_yt_channel_id"
         const val PREF_YT_RESOLVED_INPUT = "overlay_yt_resolved_input"
@@ -107,6 +125,8 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         const val EXTRA_KEY = "extra_key"
         const val EXTRA_REGION = "extra_region"
         const val EXTRA_VOICE = "extra_voice"
+        const val EXTRA_AZURE_VOICES = "extra_azure_voices"
+        const val EXTRA_RANDOM_VOICE = "extra_random_voice"
         const val EXTRA_FONT_SIZE = "extra_font_size"
         const val EXTRA_FONT_STYLE = "extra_font_style"
         const val EXTRA_ENABLE_YOUTUBE = "extra_enable_youtube"
@@ -115,6 +135,63 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
         // Pre-computed color constant (100% opaque white text on dark-mode composite glass)
         const val COLOR_TEXT_WHITE = 0xFFFFFFFF.toInt()
+
+        internal const val LONG_PRESS_DRAG_MS = 280L
+        internal const val SWIPE_DIRECTION_RATIO = 1.25f
+
+        internal fun isHorizontalSwipeIntent(deltaX: Float, deltaY: Float, touchSlop: Int): Boolean {
+            return abs(deltaX) > touchSlop && abs(deltaX) > abs(deltaY) * SWIPE_DIRECTION_RATIO
+        }
+
+        internal fun swipeDistanceThresholdPx(containerWidthPx: Int, minDistancePx: Int): Int {
+            return maxOf(minDistancePx, (containerWidthPx * 0.25f).toInt())
+        }
+
+        internal fun shouldCommitHorizontalSwipe(
+            deltaX: Float,
+            velocityXPxPerSec: Float,
+            containerWidthPx: Int,
+            minDistancePx: Int,
+            minFlingDistancePx: Int,
+            minFlingVelocityPxPerSec: Float
+        ): Boolean {
+            val distanceThreshold = swipeDistanceThresholdPx(containerWidthPx, minDistancePx)
+            if (abs(deltaX) >= distanceThreshold) return true
+            val sameDirectionFling = deltaX * velocityXPxPerSec > 0f
+            return abs(deltaX) >= minFlingDistancePx &&
+                sameDirectionFling &&
+                abs(velocityXPxPerSec) >= minFlingVelocityPxPerSec
+        }
+
+        internal fun resolveSwipeReleaseAction(
+            touchDownMessageId: String?,
+            activeMessageId: String?,
+            areControlsVisible: Boolean,
+            areSubtitlesVisible: Boolean,
+            isSkipFeedbackActive: Boolean = false
+        ): SwipeReleaseAction {
+            return when {
+                activeMessageId != null && activeMessageId == touchDownMessageId -> SwipeReleaseAction.SKIP_ACTIVE
+                activeMessageId != null -> SwipeReleaseAction.NONE
+                areControlsVisible || areSubtitlesVisible || isSkipFeedbackActive -> SwipeReleaseAction.DISMISS_EXPANDED
+                else -> SwipeReleaseAction.NONE
+            }
+        }
+
+        internal fun resolveIdleCollapseDelayMs(
+            activeMessageId: String?,
+            areControlsVisible: Boolean,
+            areSubtitlesVisible: Boolean,
+            isSkipFeedbackActive: Boolean
+        ): Long? {
+            if (activeMessageId != null) return null
+            return when {
+                isSkipFeedbackActive -> 850L
+                areControlsVisible -> 4000L
+                areSubtitlesVisible -> 2500L
+                else -> null
+            }
+        }
 
         // Preserve Unicode letters, combining marks (Devanagari/accented scripts), and digits
         private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{M}\\p{N}]")
@@ -333,6 +410,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
     // UI View References
     private var rootPill: LinearLayout? = null
+    private var headerRow: LinearLayout? = null
     private var glassDrawable: DualKawaseGlassDrawable? = null
     private var waveContainer: LinearLayout? = null
     private var waveBar1: View? = null
@@ -361,14 +439,27 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     private var cachedMessageStartIdx: Int = 0
     private var cachedAlignedTokens: List<AlignedToken> = emptyList()
 
+    // Touch & Swipe State
+    private var isTouchActive: Boolean = false
+    private var deferredIdleCollapse: Boolean = false
+    @Volatile
+    private var skipFeedbackActive: Boolean = false
+    private var velocityTracker: VelocityTracker? = null
+    private var longPressRunnable: Runnable? = null
+    private var lastExclusionWidth: Int = 0
+    private var lastExclusionHeight: Int = 0
+
     // Auto-Collapse Timer
     private val idleCollapseRunnable = Runnable {
-        if (shouldCollapseToIdle(activeMessageId)) {
+        if (isTouchActive) {
+            deferredIdleCollapse = true
+        } else if (shouldCollapseToIdle(activeMessageId)) {
             transitionToIdle()
         }
     }
 
     private var touchSlop: Int = 0
+    private var minFlingVelocity: Float = 0f
 
     private fun hasOverlayPermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
@@ -377,7 +468,9 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val viewConfig = ViewConfiguration.get(this)
+        touchSlop = viewConfig.scaledTouchSlop
+        minFlingVelocity = viewConfig.scaledMinimumFlingVelocity.toFloat()
 
         createNotificationChannel()
         startForegroundWithNotification()
@@ -399,6 +492,9 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
             azureClient.key = prefs.getString(PREF_AZURE_KEY, AzureTtsClient.DEFAULT_KEY) ?: AzureTtsClient.DEFAULT_KEY
             azureClient.region = prefs.getString(PREF_AZURE_REGION, AzureTtsClient.DEFAULT_REGION) ?: AzureTtsClient.DEFAULT_REGION
             azureClient.defaultVoice = prefs.getString(PREF_AZURE_VOICE, AzureTtsClient.DEFAULT_VOICE) ?: AzureTtsClient.DEFAULT_VOICE
+            val savedPool = AzureTtsClient.parseVoicePool(prefs.getString(PREF_AZURE_VOICES, null))
+            val savedRandom = prefs.getBoolean(PREF_RANDOM_VOICE, true)
+            updateAzureVoiceConfig(savedPool, savedRandom)
         }
 
         initWindowManager()
@@ -517,6 +613,27 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
                     prefEditor.putString(PREF_AZURE_VOICE, it)
                 }
 
+                var updatedVoicesPool: List<String>? = null
+                if (intent.hasExtra(EXTRA_AZURE_VOICES)) {
+                    val rawVoices = intent.getStringExtra(EXTRA_AZURE_VOICES) ?: ""
+                    val parsed = AzureTtsClient.parseVoicePool(rawVoices)
+                    prefEditor.putString(PREF_AZURE_VOICES, AzureTtsClient.serializeVoicePool(parsed))
+                    updatedVoicesPool = parsed
+                }
+                var updatedRandomEnabled: Boolean? = null
+                if (intent.hasExtra(EXTRA_RANDOM_VOICE)) {
+                    val randomEnabled = intent.getBooleanExtra(EXTRA_RANDOM_VOICE, true)
+                    prefEditor.putBoolean(PREF_RANDOM_VOICE, randomEnabled)
+                    updatedRandomEnabled = randomEnabled
+                }
+                if (updatedVoicesPool != null || updatedRandomEnabled != null) {
+                    val effectivePool = updatedVoicesPool ?: AzureTtsClient.parseVoicePool(
+                        prefs.getString(PREF_AZURE_VOICES, null)
+                    )
+                    val effectiveRandom = updatedRandomEnabled ?: prefs.getBoolean(PREF_RANDOM_VOICE, true)
+                    speechEngine.updateAzureVoiceConfig(effectivePool, effectiveRandom)
+                }
+
                 var youtubeConfigProvided = false
                 if (intent.hasExtra(EXTRA_ENABLE_YOUTUBE)) {
                     prefEditor.putBoolean(PREF_ENABLE_YOUTUBE, intent.getBooleanExtra(EXTRA_ENABLE_YOUTUBE, false))
@@ -557,7 +674,12 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applySubtitleMaxWidth()
-        if (activeMessageId == null && controlsContainer?.visibility != View.VISIBLE) {
+        if (!isTouchActive &&
+            activeMessageId == null &&
+            controlsContainer?.visibility != View.VISIBLE &&
+            textSubtitles?.visibility != View.VISIBLE &&
+            !skipFeedbackActive
+        ) {
             layoutParams.x = anchorX
             layoutParams.y = anchorY
         }
@@ -612,6 +734,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         overlayView = view
 
         rootPill = view.findViewById(R.id.overlay_root)
+        headerRow = view.findViewById(R.id.header_row)
         val cornerRadiusPx = dpToPx(12).toFloat()
         val glass = DualKawaseGlassDrawable(cornerRadiusPx)
         glassDrawable = glass
@@ -623,6 +746,20 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
                 }
             }
             clipToOutline = true
+            addOnLayoutChangeListener { pill, _, _, _, _, _, _, _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    pill.width > 0 &&
+                    pill.height > 0 &&
+                    (pill.width != lastExclusionWidth || pill.height != lastExclusionHeight)
+                ) {
+                    lastExclusionWidth = pill.width
+                    lastExclusionHeight = pill.height
+                    ViewCompat.setSystemGestureExclusionRects(
+                        pill,
+                        listOf(Rect(0, 0, pill.width, minOf(pill.height, dpToPx(180))))
+                    )
+                }
+            }
         }
         waveContainer = view.findViewById(R.id.wave_container)
         waveBar1 = view.findViewById(R.id.wave_bar_1)
@@ -750,7 +887,11 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
             } catch (e: Exception) {
                 Log.w(TAG, "updateViewLayout failed: ${e.message}")
             }
-            view.post { keepOverlayOnScreen() }
+            view.post {
+                if (!isTouchActive) {
+                    keepOverlayOnScreen()
+                }
+            }
         }
     }
 
@@ -789,72 +930,345 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     }
 
     private fun setupTouchListener() {
+        var touchMode = TouchMode.PENDING
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
-        var isClick = false
+        var canStartLongPress = false
+        var crossedSwipeThreshold = false
+        var touchDownMessageId: String? = null
 
-        rootPill?.setOnTouchListener { _, event ->
-            when (event.action) {
+        val minSwipeDistancePx = dpToPx(44)
+        val minFlingDistancePx = dpToPx(24)
+        val effectiveFlingVelocity = maxOf(minFlingVelocity, dpToPx(400).toFloat())
+
+        fun cancelPendingLongPress() {
+            canStartLongPress = false
+            longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+            longPressRunnable = null
+        }
+
+        fun addScreenSpaceMovement(event: MotionEvent) {
+            val copy = MotionEvent.obtain(event)
+            copy.offsetLocation(event.rawX - event.x, event.rawY - event.y)
+            velocityTracker?.addMovement(copy)
+            copy.recycle()
+        }
+
+        fun recycleVelocityTracker() {
+            velocityTracker?.recycle()
+            velocityTracker = null
+        }
+
+        fun currentReleaseAction(downMsgId: String?): SwipeReleaseAction {
+            return resolveSwipeReleaseAction(
+                touchDownMessageId = downMsgId,
+                activeMessageId = activeMessageId,
+                areControlsVisible = controlsContainer?.visibility == View.VISIBLE,
+                areSubtitlesVisible = textSubtitles?.visibility == View.VISIBLE,
+                isSkipFeedbackActive = skipFeedbackActive
+            )
+        }
+
+        fun updateSwipePreviewAndHaptics(deltaX: Float, containerWidthPx: Int) {
+            val thresholdPx = swipeDistanceThresholdPx(containerWidthPx, minSwipeDistancePx)
+            applySwipeContentPreview(deltaX, thresholdPx)
+            val nowCrossed = abs(deltaX) >= thresholdPx
+            if (nowCrossed != crossedSwipeThreshold) {
+                crossedSwipeThreshold = nowCrossed
+                if (nowCrossed && currentReleaseAction(touchDownMessageId) != SwipeReleaseAction.NONE) {
+                    performSwipeConfirmHaptic()
+                }
+            }
+        }
+
+        fun finishTouchSequence(runDeferredCollapse: Boolean) {
+            cancelPendingLongPress()
+            recycleVelocityTracker()
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            isTouchActive = false
+            rootPill?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(80L)?.start()
+            if (runDeferredCollapse && deferredIdleCollapse && shouldCollapseToIdle(activeMessageId)) {
+                deferredIdleCollapse = false
+                transitionToIdle()
+            } else {
+                deferredIdleCollapse = false
+            }
+        }
+
+        rootPill?.setOnTouchListener { view, event ->
+            val currentSlop = ViewConfiguration.get(view.context).scaledTouchSlop.coerceAtLeast(touchSlop)
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     mainHandler.removeCallbacks(idleCollapseRunnable)
+                    rootPill?.animate()?.cancel()
+                    rootPill?.scaleX = 1f
+                    rootPill?.scaleY = 1f
+                    cancelSwipeContentAnimations()
+                    resetSwipeContentTransform()
+
+                    if (skipFeedbackActive && activeMessageId == null) {
+                        waveContainer?.visibility = View.GONE
+                        controlsContainer?.visibility = View.GONE
+                        textSubtitles?.visibility = View.GONE
+                        textAuthor?.apply {
+                            background = null
+                            alpha = 1.0f
+                            setTextColor(COLOR_TEXT_WHITE)
+                            text = "⏭️ Skipped"
+                            visibility = View.VISIBLE
+                        }
+                    }
+
+                    activePointerId = event.getPointerId(0)
+                    isTouchActive = true
+                    deferredIdleCollapse = false
+                    touchMode = TouchMode.PENDING
                     initialX = layoutParams.x
                     initialY = layoutParams.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
-                    isClick = true
+                    crossedSwipeThreshold = false
+                    touchDownMessageId = activeMessageId
+
+                    recycleVelocityTracker()
+                    velocityTracker = VelocityTracker.obtain()
+                    addScreenSpaceMovement(event)
+
+                    cancelPendingLongPress()
+                    canStartLongPress = true
+                    val pendingDrag = Runnable {
+                        if (isTouchActive && touchMode == TouchMode.PENDING && canStartLongPress) {
+                            touchMode = TouchMode.DRAGGING
+                            performLongPressHaptic()
+                            rootPill?.animate()?.scaleX(1.05f)?.scaleY(1.05f)?.setDuration(80L)?.start()
+                        }
+                    }
+                    longPressRunnable = pendingDrag
+                    mainHandler.postDelayed(pendingDrag, LONG_PRESS_DRAG_MS)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val deltaX = (event.rawX - initialTouchX).toInt()
-                    val deltaY = (event.rawY - initialTouchY).toInt()
-
-                    if (isClick && (abs(deltaX) > touchSlop || abs(deltaY) > touchSlop)) {
-                        isClick = false
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex < 0 || touchMode == TouchMode.IGNORED) {
+                        return@setOnTouchListener true
                     }
+                    addScreenSpaceMovement(event)
+                    val deltaX = event.rawX - initialTouchX
+                    val deltaY = event.rawY - initialTouchY
 
-                    if (!isClick) {
-                        val safeBounds = getSafeDisplayBounds()
-                        val viewWidth = overlayView?.width ?: dpToPx(60)
-                        val viewHeight = overlayView?.height ?: dpToPx(60)
-
-                        layoutParams.x = (initialX + deltaX).coerceIn(
-                            safeBounds.left,
-                            (safeBounds.right - viewWidth).coerceAtLeast(safeBounds.left)
-                        )
-                        layoutParams.y = (initialY + deltaY).coerceIn(
-                            safeBounds.top,
-                            (safeBounds.bottom - viewHeight).coerceAtLeast(safeBounds.top)
-                        )
-                        overlayView?.let {
-                            try {
-                                windowManager.updateViewLayout(it, layoutParams)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "drag updateViewLayout failed: ${e.message}")
+                    when (touchMode) {
+                        TouchMode.PENDING -> {
+                            if (abs(deltaX) > currentSlop || abs(deltaY) > currentSlop) {
+                                cancelPendingLongPress()
+                                if (isHorizontalSwipeIntent(deltaX, deltaY, currentSlop) &&
+                                    currentReleaseAction(touchDownMessageId) != SwipeReleaseAction.NONE
+                                ) {
+                                    touchMode = TouchMode.SWIPING
+                                    updateSwipePreviewAndHaptics(deltaX, view.width)
+                                } else {
+                                    touchMode = TouchMode.IGNORED
+                                }
                             }
                         }
+                        TouchMode.SWIPING -> {
+                            updateSwipePreviewAndHaptics(deltaX, view.width)
+                        }
+                        TouchMode.DRAGGING -> {
+                            val safeBounds = getSafeDisplayBounds()
+                            val viewWidth = overlayView?.width ?: dpToPx(60)
+                            val viewHeight = overlayView?.height ?: dpToPx(60)
+
+                            layoutParams.x = (initialX + deltaX.toInt()).coerceIn(
+                                safeBounds.left,
+                                (safeBounds.right - viewWidth).coerceAtLeast(safeBounds.left)
+                            )
+                            layoutParams.y = (initialY + deltaY.toInt()).coerceIn(
+                                safeBounds.top,
+                                (safeBounds.bottom - viewHeight).coerceAtLeast(safeBounds.top)
+                            )
+                            overlayView?.let {
+                                try {
+                                    windowManager.updateViewLayout(it, layoutParams)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "drag updateViewLayout failed: ${e.message}")
+                                }
+                            }
+                        }
+                        TouchMode.IGNORED -> Unit
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (isClick) {
-                        toggleControlsVisibility()
-                    } else {
-                        saveAnchorPosition()
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) {
+                        if (touchMode == TouchMode.DRAGGING) {
+                            saveAnchorPosition()
+                        } else if (touchMode == TouchMode.SWIPING) {
+                            animateSwipeContentSnapBack()
+                        }
+                        touchMode = TouchMode.IGNORED
+                        finishTouchSequence(runDeferredCollapse = true)
                         rescheduleIdleControlsTimeout()
                     }
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    if (!isClick) {
-                        saveAnchorPosition()
+                MotionEvent.ACTION_UP -> {
+                    if (touchMode != TouchMode.IGNORED) {
+                        addScreenSpaceMovement(event)
                     }
+                    val deltaX = event.rawX - initialTouchX
+                    when (touchMode) {
+                        TouchMode.PENDING -> {
+                            finishTouchSequence(runDeferredCollapse = false)
+                            toggleControlsVisibility()
+                        }
+                        TouchMode.SWIPING -> {
+                            velocityTracker?.computeCurrentVelocity(1000)
+                            val vx = velocityTracker?.xVelocity ?: 0f
+                            val commit = shouldCommitHorizontalSwipe(
+                                deltaX = deltaX,
+                                velocityXPxPerSec = vx,
+                                containerWidthPx = view.width,
+                                minDistancePx = minSwipeDistancePx,
+                                minFlingDistancePx = minFlingDistancePx,
+                                minFlingVelocityPxPerSec = effectiveFlingVelocity
+                            )
+                            val releaseAction = if (commit) currentReleaseAction(touchDownMessageId) else SwipeReleaseAction.NONE
+
+                            when (releaseAction) {
+                                SwipeReleaseAction.SKIP_ACTIVE, SwipeReleaseAction.DISMISS_EXPANDED -> {
+                                    finishTouchSequence(runDeferredCollapse = false)
+                                    if (!crossedSwipeThreshold) {
+                                        performSwipeConfirmHaptic()
+                                    }
+                                    if (releaseAction == SwipeReleaseAction.SKIP_ACTIVE) {
+                                        executeSwipeSkip(swipeDirection = if (deltaX >= 0f) 1f else -1f)
+                                    } else {
+                                        transitionToIdle()
+                                    }
+                                }
+                                SwipeReleaseAction.NONE -> {
+                                    finishTouchSequence(runDeferredCollapse = true)
+                                    animateSwipeContentSnapBack()
+                                    rescheduleIdleControlsTimeout()
+                                }
+                            }
+                        }
+                        TouchMode.DRAGGING -> {
+                            saveAnchorPosition()
+                            finishTouchSequence(runDeferredCollapse = true)
+                            rescheduleIdleControlsTimeout()
+                        }
+                        TouchMode.IGNORED -> {
+                            finishTouchSequence(runDeferredCollapse = true)
+                            rescheduleIdleControlsTimeout()
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (touchMode == TouchMode.DRAGGING) {
+                        saveAnchorPosition()
+                    } else if (touchMode == TouchMode.SWIPING) {
+                        animateSwipeContentSnapBack()
+                    }
+                    finishTouchSequence(runDeferredCollapse = true)
                     rescheduleIdleControlsTimeout()
                     true
                 }
                 else -> false
             }
+        }
+    }
+
+    private fun performLongPressHaptic() {
+        rootPill?.performHapticFeedback(
+            HapticFeedbackConstants.LONG_PRESS,
+            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+        )
+    }
+
+    private fun performSwipeConfirmHaptic() {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        rootPill?.performHapticFeedback(constant, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+    }
+
+    private fun swipeContentViews(): List<View?> = listOf(headerRow, textSubtitles, controlsContainer)
+
+    private fun cancelSwipeContentAnimations() {
+        for (child in swipeContentViews()) {
+            child?.animate()?.cancel()
+        }
+    }
+
+    private fun resetSwipeContentTransform() {
+        for (child in swipeContentViews()) {
+            child?.translationX = 0f
+            child?.alpha = 1f
+        }
+    }
+
+    private fun applySwipeContentPreview(deltaX: Float, thresholdPx: Int) {
+        val visualShift = deltaX * 0.65f
+        val fade = 1f - (abs(deltaX) / (thresholdPx * 1.7f)).coerceIn(0f, 0.65f)
+        for (child in swipeContentViews()) {
+            child?.translationX = visualShift
+            child?.alpha = fade
+        }
+    }
+
+    private fun animateSwipeContentSnapBack() {
+        for (child in swipeContentViews()) {
+            child?.animate()
+                ?.translationX(0f)
+                ?.alpha(1f)
+                ?.setDuration(140L)
+                ?.start()
+        }
+    }
+
+    private fun executeSwipeSkip(swipeDirection: Float) {
+        skipFeedbackActive = true
+        mainHandler.removeCallbacks(idleCollapseRunnable)
+        deferredIdleCollapse = false
+        speechEngine.skip()
+
+        val exitDistance = swipeDirection * dpToPx(56).toFloat()
+        cancelSwipeContentAnimations()
+        val animatedTarget = headerRow ?: textSubtitles
+        for (child in swipeContentViews()) {
+            val anim = child?.animate()
+                ?.translationX(exitDistance)
+                ?.alpha(0f)
+                ?.setDuration(95L)
+            if (child === animatedTarget && anim != null) {
+                anim.withEndAction {
+                    // Only show "Skipped" flash if the queue did not already start a next message
+                    if (overlayView != null && activeMessageId == null && !isTouchActive && skipFeedbackActive) {
+                        resetSwipeContentTransform()
+                        waveContainer?.visibility = View.GONE
+                        controlsContainer?.visibility = View.GONE
+                        textSubtitles?.visibility = View.GONE
+                        textAuthor?.apply {
+                            background = null
+                            alpha = 1.0f
+                            setTextColor(COLOR_TEXT_WHITE)
+                            text = "⏭️ Skipped"
+                            visibility = View.VISIBLE
+                        }
+                        updateOverlayLayout()
+                        mainHandler.removeCallbacks(idleCollapseRunnable)
+                        mainHandler.postDelayed(idleCollapseRunnable, 850L)
+                    }
+                }
+            }
+            anim?.start()
         }
     }
 
@@ -869,10 +1283,14 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     }
 
     private fun rescheduleIdleControlsTimeout() {
-        if (activeMessageId == null && controlsContainer?.visibility == View.VISIBLE) {
-            mainHandler.removeCallbacks(idleCollapseRunnable)
-            mainHandler.postDelayed(idleCollapseRunnable, 4000)
-        }
+        val delayMs = resolveIdleCollapseDelayMs(
+            activeMessageId = activeMessageId,
+            areControlsVisible = controlsContainer?.visibility == View.VISIBLE,
+            areSubtitlesVisible = textSubtitles?.visibility == View.VISIBLE,
+            isSkipFeedbackActive = skipFeedbackActive
+        ) ?: return
+        mainHandler.removeCallbacks(idleCollapseRunnable)
+        mainHandler.postDelayed(idleCollapseRunnable, delayMs)
     }
 
     /**
@@ -882,6 +1300,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
      */
     private fun toggleControlsVisibility() {
         if (activeMessageId == null) {
+            skipFeedbackActive = false
             mainHandler.removeCallbacks(idleCollapseRunnable)
             if (controlsContainer?.visibility == View.VISIBLE) {
                 transitionToIdle()
@@ -941,17 +1360,22 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
             if (activeMessageId != message.id) return@post
             activeMessageId = null
             textAuthor?.background = null
-            textAuthor?.alpha = 1.0f
             textAuthor?.setTextColor(COLOR_TEXT_WHITE)
-            textSubtitles?.alpha = 1.0f
             textSubtitles?.setTextColor(COLOR_TEXT_WHITE)
             textSubtitles?.clearHighlight()
+            if (!skipFeedbackActive) {
+                textAuthor?.alpha = 1.0f
+                textSubtitles?.alpha = 1.0f
+            }
         }
     }
 
     override fun onQueueEmpty() {
-        mainHandler.removeCallbacks(idleCollapseRunnable)
-        mainHandler.postDelayed(idleCollapseRunnable, 2500)
+        mainHandler.post {
+            mainHandler.removeCallbacks(idleCollapseRunnable)
+            val delayMs = if (skipFeedbackActive) 900L else 2500L
+            mainHandler.postDelayed(idleCollapseRunnable, delayMs)
+        }
     }
 
     override fun onStateChanged(isMuted: Boolean, bannedCount: Int) {
@@ -1025,6 +1449,10 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
     private fun transitionToSpeaking(message: ChatMessage, wordBoundaries: List<WordBoundary>) {
         mainHandler.removeCallbacks(idleCollapseRunnable)
+        skipFeedbackActive = false
+        deferredIdleCollapse = false
+        cancelSwipeContentAnimations()
+        resetSwipeContentTransform()
         activeMessageId = message.id
         cachedText = null
         cachedAuthor = null
@@ -1058,6 +1486,11 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     }
 
     private fun transitionToIdle() {
+        mainHandler.removeCallbacks(idleCollapseRunnable)
+        skipFeedbackActive = false
+        deferredIdleCollapse = false
+        cancelSwipeContentAnimations()
+        resetSwipeContentTransform()
         activeMessageId = null
 
         val defaultTheme = DualKawaseGlassDrawable.DEFAULT_THEME
@@ -1173,6 +1606,11 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        isTouchActive = false
+        deferredIdleCollapse = false
+        skipFeedbackActive = false
+        rootPill?.animate()?.cancel()
+        cancelSwipeContentAnimations()
         mainHandler.removeCallbacksAndMessages(null)
         youtubePoller?.shutdown()
         youtubePoller = null
@@ -1196,7 +1634,12 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         glassDrawable = null
         DualKawaseGlassDrawable.clearCache()
 
+        longPressRunnable = null
+        velocityTracker?.recycle()
+        velocityTracker = null
+
         rootPill = null
+        headerRow = null
         waveContainer = null
         waveBar1 = null
         waveBar2 = null

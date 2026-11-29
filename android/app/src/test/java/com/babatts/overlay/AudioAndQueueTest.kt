@@ -7,6 +7,7 @@ import com.babatts.overlay.service.FloatingOverlayService
 import com.babatts.overlay.tts.AzureTtsClient
 import com.babatts.overlay.tts.BabaSpeechEngine
 import com.babatts.overlay.ui.DualKawaseGlassDrawable
+import com.babatts.overlay.ui.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -927,6 +928,431 @@ class AudioAndQueueTest {
                 hasEnUs = true,
                 defaultLocale = java.util.Locale.US
             )
+        )
+    }
+
+    @Test
+    fun testOverlayHorizontalSwipeIntentAndThresholds() {
+        val touchSlop = 24
+        assertTrue(FloatingOverlayService.LONG_PRESS_DRAG_MS in 200L..350L)
+
+        // Small jitter stays non-swipe
+        assertFalse(FloatingOverlayService.isHorizontalSwipeIntent(10f, 2f, touchSlop))
+        // Vertical movement must not trigger horizontal swipe
+        assertFalse(FloatingOverlayService.isHorizontalSwipeIntent(12f, 80f, touchSlop))
+        // Mostly vertical diagonal must not trigger swipe
+        assertFalse(FloatingOverlayService.isHorizontalSwipeIntent(30f, 35f, touchSlop))
+        // Clear left or right swipe triggers horizontal intent
+        assertTrue(FloatingOverlayService.isHorizontalSwipeIntent(45f, 10f, touchSlop))
+        assertTrue(FloatingOverlayService.isHorizontalSwipeIntent(-45f, -12f, touchSlop))
+
+        // Distance threshold scales cleanly with wide vs compact overlay cards
+        assertEquals(132, FloatingOverlayService.swipeDistanceThresholdPx(containerWidthPx = 200, minDistancePx = 132))
+        assertEquals(210, FloatingOverlayService.swipeDistanceThresholdPx(containerWidthPx = 840, minDistancePx = 132))
+
+        // Commit via distance (both directions)
+        assertTrue(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = 220f,
+                velocityXPxPerSec = 50f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+        assertTrue(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = -220f,
+                velocityXPxPerSec = -50f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+
+        // Commit via fast same-direction fling above minFlingDistancePx (left and right)
+        assertTrue(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = -90f,
+                velocityXPxPerSec = -1600f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+        assertTrue(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = 90f,
+                velocityXPxPerSec = 1600f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+
+        // Fast fling shorter than minFlingDistancePx must NOT commit
+        assertFalse(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = 50f,
+                velocityXPxPerSec = 2400f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+
+        // Reversed velocity (user pulled finger back) cancels fling commit
+        assertFalse(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = 90f,
+                velocityXPxPerSec = -1600f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+        // Too short & slow cancels commit
+        assertFalse(
+            FloatingOverlayService.shouldCommitHorizontalSwipe(
+                deltaX = 60f,
+                velocityXPxPerSec = 500f,
+                containerWidthPx = 840,
+                minDistancePx = 132,
+                minFlingDistancePx = 72,
+                minFlingVelocityPxPerSec = 1200f
+            )
+        )
+    }
+
+    @Test
+    fun testOverlaySwipeReleaseActionGuardsAgainstMessageRace() {
+        // Active speaking message matches touchDownMessageId -> skip current speech
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.SKIP_ACTIVE,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = "msg-1",
+                activeMessageId = "msg-1",
+                areControlsVisible = false,
+                areSubtitlesVisible = true
+            )
+        )
+
+        // Next message started mid-swipe (ID mismatch) -> must NOT skip or dismiss the new speaking message
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.NONE,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = "msg-1",
+                activeMessageId = "msg-2",
+                areControlsVisible = false,
+                areSubtitlesVisible = true
+            )
+        )
+
+        // Touched idle badge right before speech started -> must NOT skip newly arrived speech
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.NONE,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = null,
+                activeMessageId = "msg-1",
+                areControlsVisible = false,
+                areSubtitlesVisible = true
+            )
+        )
+
+        // Message finished mid-swipe with empty queue -> dismiss expanded subtitle linger card
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.DISMISS_EXPANDED,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = "msg-1",
+                activeMessageId = null,
+                areControlsVisible = false,
+                areSubtitlesVisible = true
+            )
+        )
+
+        // Open controls or active Skipped flash -> dismiss cleanly back to idle
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.DISMISS_EXPANDED,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = null,
+                activeMessageId = null,
+                areControlsVisible = true,
+                areSubtitlesVisible = false
+            )
+        )
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.DISMISS_EXPANDED,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = null,
+                activeMessageId = null,
+                areControlsVisible = false,
+                areSubtitlesVisible = false,
+                isSkipFeedbackActive = true
+            )
+        )
+
+        // Compact idle badge (nothing speaking, no controls, no subtitles, no flash) -> no-op
+        assertEquals(
+            FloatingOverlayService.SwipeReleaseAction.NONE,
+            FloatingOverlayService.resolveSwipeReleaseAction(
+                touchDownMessageId = null,
+                activeMessageId = null,
+                areControlsVisible = false,
+                areSubtitlesVisible = false
+            )
+        )
+    }
+
+    @Test
+    fun testOverlayIdleCollapseDelayRescheduling() {
+        // Actively speaking never schedules idle collapse
+        assertEquals(
+            null,
+            FloatingOverlayService.resolveIdleCollapseDelayMs(
+                activeMessageId = "msg-1",
+                areControlsVisible = true,
+                areSubtitlesVisible = true,
+                isSkipFeedbackActive = false
+            )
+        )
+
+        // Skipped flash collapses after 850ms
+        assertEquals(
+            850L,
+            FloatingOverlayService.resolveIdleCollapseDelayMs(
+                activeMessageId = null,
+                areControlsVisible = false,
+                areSubtitlesVisible = false,
+                isSkipFeedbackActive = true
+            )
+        )
+
+        // Idle controls drawer collapses after 4000ms
+        assertEquals(
+            4000L,
+            FloatingOverlayService.resolveIdleCollapseDelayMs(
+                activeMessageId = null,
+                areControlsVisible = true,
+                areSubtitlesVisible = true,
+                isSkipFeedbackActive = false
+            )
+        )
+
+        // Lingering post-speech subtitles stay resumable at 2500ms after cancelled touch
+        assertEquals(
+            2500L,
+            FloatingOverlayService.resolveIdleCollapseDelayMs(
+                activeMessageId = null,
+                areControlsVisible = false,
+                areSubtitlesVisible = true,
+                isSkipFeedbackActive = false
+            )
+        )
+
+        // Compact idle badge needs no timer
+        assertEquals(
+            null,
+            FloatingOverlayService.resolveIdleCollapseDelayMs(
+                activeMessageId = null,
+                areControlsVisible = false,
+                areSubtitlesVisible = false,
+                isSkipFeedbackActive = false
+            )
+        )
+    }
+
+    @Test
+    fun testFiveVoicePoolSerializationAndSsmlEscaping() {
+        assertEquals(
+            listOf(
+                "hi-IN-MadhurNeural",
+                "hi-IN-AnanyaNeural",
+                "hi-IN-SwaraNeural",
+                "en-IN-PrabhatNeural",
+                "en-IN-NeerjaNeural"
+            ),
+            AzureTtsClient.DEFAULT_VOICE_POOL
+        )
+        assertEquals("hi-IN", AzureTtsClient.extractSsmlLocale("hi-IN-MadhurNeural"))
+        assertEquals("hi-IN", AzureTtsClient.extractSsmlLocale("hi-IN-AnanyaNeural"))
+        assertEquals("hi-IN", AzureTtsClient.extractSsmlLocale("hi-IN-SwaraNeural"))
+        assertEquals("en-IN", AzureTtsClient.extractSsmlLocale("en-IN-PrabhatNeural"))
+        assertEquals("en-IN", AzureTtsClient.extractSsmlLocale("en-IN-NeerjaNeural"))
+
+        // null -> default 5-voice pool; empty -> empty list (fallback handles runtime)
+        assertEquals(AzureTtsClient.DEFAULT_VOICE_POOL, AzureTtsClient.parseVoicePool(null))
+        assertTrue(AzureTtsClient.parseVoicePool("").isEmpty())
+        assertTrue(AzureTtsClient.parseVoicePool("[]").isEmpty())
+
+        // Parses desktop JSON array and CSV cleanly with trimming & deduplication
+        val jsonParsed = AzureTtsClient.parseVoicePool(
+            """["hi-IN-MadhurNeural","en-IN-NeerjaNeural","hi-IN-MadhurNeural","default"," "]"""
+        )
+        assertEquals(listOf("hi-IN-MadhurNeural", "en-IN-NeerjaNeural"), jsonParsed)
+        val csv = AzureTtsClient.serializeVoicePool(listOf("hi-IN-SwaraNeural", " en-IN-PrabhatNeural "))
+        assertEquals("hi-IN-SwaraNeural,en-IN-PrabhatNeural", csv)
+        assertEquals(listOf("hi-IN-SwaraNeural", "en-IN-PrabhatNeural"), AzureTtsClient.parseVoicePool(csv))
+
+        // Build SSML trims voice and escapes &, <, >, ", ' safely while stripping XML 1.0 control chars
+        val ssml = AzureTtsClient(android.app.Application()).let {
+            it.buildSsml("Baba's \"OP\" & <clutch>\u0000\u0007\u001F", " en-IN-NeerjaNeural ")
+        }
+        assertTrue(ssml.contains("xml:lang='en-IN'"))
+        assertTrue(ssml.contains("<voice name='en-IN-NeerjaNeural'>"))
+        assertTrue(ssml.contains("Baba&apos;s &quot;OP&quot; &amp; &lt;clutch&gt;"))
+        assertFalse(ssml.contains("\u0000"))
+        assertFalse(ssml.contains("\u0007"))
+        assertFalse(ssml.contains("\u001F"))
+    }
+
+    @Test
+    fun testShuffleBagRandomAzureVoiceSelectionAndDevanagariGuard() {
+        val pool = AzureTtsClient.DEFAULT_VOICE_POOL
+        val bag = mutableListOf<String>()
+        val rng = kotlin.random.Random(42)
+        val seen = mutableListOf<String>()
+        var last: String? = null
+
+        repeat(10) {
+            val chosen = BabaSpeechEngine.pickNextAzureVoice(
+                pool = pool,
+                defaultVoice = AzureTtsClient.DEFAULT_VOICE,
+                randomEnabled = true,
+                utteranceText = "bhai clutch kardo!",
+                shuffleBag = bag,
+                lastVoice = last,
+                random = rng
+            )
+            if (last != null) {
+                assertFalse("Back-to-back repeat occurred: $chosen", chosen == last)
+            }
+            seen.add(chosen)
+            last = chosen
+        }
+        // Within 10 draws (2 full cycles of 5), all 5 preset voices must appear twice cleanly
+        assertEquals(pool.toSet(), seen.take(5).toSet())
+        assertEquals(pool.toSet(), seen.drop(5).toSet())
+
+        // Devanagari text prefers Hindi-capable voices when present in the pool
+        val devBag = mutableListOf<String>()
+        repeat(6) {
+            val chosenDev = BabaSpeechEngine.pickNextAzureVoice(
+                pool = pool,
+                defaultVoice = AzureTtsClient.DEFAULT_VOICE,
+                randomEnabled = true,
+                utteranceText = "नमस्ते भाई कैसा है",
+                shuffleBag = devBag,
+                lastVoice = null,
+                random = kotlin.random.Random(it)
+            )
+            assertTrue("Expected hi-IN voice for Devanagari, got $chosenDev", BabaSpeechEngine.isHindiCapableAzureVoice(chosenDev))
+        }
+
+        // Multilingual voices count as Hindi-capable; pure en-IN pool still works gracefully for Devanagari
+        assertTrue(BabaSpeechEngine.isHindiCapableAzureVoice("en-US-AndrewMultilingualNeural"))
+        assertEquals(
+            "en-IN-NeerjaNeural",
+            BabaSpeechEngine.pickNextAzureVoice(
+                pool = listOf("en-IN-NeerjaNeural"),
+                defaultVoice = AzureTtsClient.DEFAULT_VOICE,
+                randomEnabled = true,
+                utteranceText = "नमस्ते",
+                shuffleBag = mutableListOf(),
+                lastVoice = null
+            )
+        )
+        assertEquals("", BabaSpeechEngine.drawFromShuffleBag(emptyList(), mutableListOf(), null))
+
+        // Duplicate System TTS Voice names are deduplicated so randomization never repeats the same name
+        val dupVoices = listOf(
+            BabaSpeechEngine.SystemTtsVoiceCandidate("same-voice", "hi", "IN", false, true),
+            BabaSpeechEngine.SystemTtsVoiceCandidate("same-voice", "hi", "IN", false, true)
+        )
+        assertEquals(
+            "same-voice",
+            BabaSpeechEngine.chooseSystemTtsVoiceCandidate(
+                candidates = dupVoices,
+                targetLocale = BabaSpeechEngine.LOCALE_HI_IN,
+                randomEnabled = true,
+                shuffleBag = mutableListOf(),
+                lastVoiceName = null
+            )?.name
+        )
+
+        // Fallback when pool empty or random disabled
+        assertEquals(
+            "en-IN-PrabhatNeural",
+            BabaSpeechEngine.pickNextAzureVoice(
+                pool = emptyList(),
+                defaultVoice = "en-IN-PrabhatNeural",
+                randomEnabled = true,
+                utteranceText = "hi",
+                shuffleBag = mutableListOf(),
+                lastVoice = null
+            )
+        )
+        assertEquals(
+            "hi-IN-SwaraNeural",
+            BabaSpeechEngine.pickNextAzureVoice(
+                pool = pool,
+                defaultVoice = "hi-IN-SwaraNeural",
+                randomEnabled = false,
+                utteranceText = "hi",
+                shuffleBag = mutableListOf(),
+                lastVoice = null
+            )
+        )
+    }
+
+    @Test
+    fun testSystemTtsRandomVoiceCandidateSelectionAndSummaryFormatter() {
+        val candidates = listOf(
+            BabaSpeechEngine.SystemTtsVoiceCandidate("hi-in-x-local-a", "hi", "IN", isNetworkConnectionRequired = false, isInstalled = true),
+            BabaSpeechEngine.SystemTtsVoiceCandidate("hi-in-x-local-b", "hi", "IN", isNetworkConnectionRequired = false, isInstalled = true),
+            BabaSpeechEngine.SystemTtsVoiceCandidate("hi-in-x-net", "hi", "IN", isNetworkConnectionRequired = true, isInstalled = true),
+            BabaSpeechEngine.SystemTtsVoiceCandidate("hi-in-x-missing", "hi", "IN", isNetworkConnectionRequired = false, isInstalled = false),
+            BabaSpeechEngine.SystemTtsVoiceCandidate("en-in-x-local-a", "en", "IN", isNetworkConnectionRequired = false, isInstalled = true)
+        )
+        val bag = mutableListOf<String>()
+        val first = BabaSpeechEngine.chooseSystemTtsVoiceCandidate(
+            candidates = candidates,
+            targetLocale = BabaSpeechEngine.LOCALE_HI_IN,
+            randomEnabled = true,
+            shuffleBag = bag,
+            lastVoiceName = null,
+            random = kotlin.random.Random(7)
+        )
+        val second = BabaSpeechEngine.chooseSystemTtsVoiceCandidate(
+            candidates = candidates,
+            targetLocale = BabaSpeechEngine.LOCALE_HI_IN,
+            randomEnabled = true,
+            shuffleBag = bag,
+            lastVoiceName = first?.name,
+            random = kotlin.random.Random(7)
+        )
+        assertNotNull(first)
+        assertNotNull(second)
+        assertFalse(first!!.name == second!!.name)
+        assertFalse(first.isNetworkConnectionRequired)
+        assertFalse(second.isNetworkConnectionRequired)
+
+        assertEquals(
+            "centralindia • 5 random voices • No key",
+            MainActivity.formatAzureSummary("centralindia", "hi-IN-MadhurNeural", "", true, AzureTtsClient.DEFAULT_VOICE_POOL)
+        )
+        assertEquals(
+            "centralindia • hi-IN-SwaraNeural • Key OK",
+            MainActivity.formatAzureSummary("centralindia", "hi-IN-SwaraNeural", "abc", false, AzureTtsClient.DEFAULT_VOICE_POOL)
+        )
+        assertEquals(
+            "centralindia • hi-IN-MadhurNeural (fallback) • No key",
+            MainActivity.formatAzureSummary("centralindia", "hi-IN-MadhurNeural", "", true, emptyList())
         )
     }
 }

@@ -18,7 +18,7 @@
     <string name="hero_title">Floating HUD Control</string>
     <string name="hero_status_running">Overlay is live on screen</string>
     <string name="hero_status_stopped">Overlay is currently stopped</string>
-    <string name="hero_hint">Drag anywhere on screen. Tap the overlay to reveal Skip, Ban, and Mute.</string>
+    <string name="hero_hint">Swipe left or right to skip. Tap for controls. Hold &amp; drag to move.</string>
     <string name="btn_start_overlay">Start Floating Overlay</string>
     <string name="btn_stop_overlay">Stop Floating Overlay</string>
 
@@ -47,6 +47,17 @@
     <string name="speech_title">Speech Engine</string>
     <string name="engine_azure">Azure Neural</string>
     <string name="engine_system">System TTS</string>
+    <string name="label_random_voice">Random voice per chat</string>
+    <string name="cd_random_voice">Toggle random voice per chat message</string>
+    <string name="sub_random_voice_on">Picks a different voice for each chat message</string>
+    <string name="sub_random_voice_off">Uses a single voice for all messages</string>
+    <string name="label_azure_voice_pool">Azure Voice Pool (5 Voices)</string>
+    <string name="btn_select_all_voices">Select all</string>
+    <string name="voice_chip_madhur">Madhur · hi-IN</string>
+    <string name="voice_chip_ananya">Ananya · hi-IN</string>
+    <string name="voice_chip_swara">Swara · hi-IN</string>
+    <string name="voice_chip_prabhat">Prabhat · en-IN</string>
+    <string name="voice_chip_neerja">Neerja · en-IN</string>
     <string name="label_system_tts_lang">System TTS Voice Mode</string>
     <string name="btn_install_tts_voices">Install Voices</string>
     <string name="helper_system_tts_hinglish">Hinglish Auto switches between Hindi (hi-IN) &amp; Indian English (en-IN) per message even when Android Settings picks one default.</string>
@@ -61,7 +72,8 @@
     <string name="btn_configure_azure">Configure</string>
     <string name="btn_hide_azure">Hide</string>
     <string name="label_azure_region">Azure Region</string>
-    <string name="label_azure_voice">Azure Voice Name</string>
+    <string name="label_azure_voice">Fallback / Single Voice ID</string>
+    <string name="helper_azure_voice">Used when Random voice is off or if no pool voices are selected.</string>
     <string name="label_azure_key">Azure Subscription Key</string>
     <string name="hint_azure_key">Enter Azure Speech subscription key</string>
     <string name="helper_azure_key">Paste your Azure Speech subscription key (uses System TTS if empty).</string>

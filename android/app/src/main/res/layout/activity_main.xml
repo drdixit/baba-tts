@@ -814,6 +814,49 @@
                         android:text="@string/engine_system" />
                 </com.google.android.material.button.MaterialButtonToggleGroup>
 
+                <!-- Random Voice Per Chat Toggle (Applies to Azure Pool & Multi-Voice System TTS) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="10dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/label_random_voice"
+                            android:textColor="@color/baba_text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/text_random_voice_sub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="@string/sub_random_voice_on"
+                            android:textColor="@color/baba_text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switch_random_voice"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:contentDescription="@string/cd_random_voice"
+                        android:minHeight="48dp"
+                        android:saveEnabled="false" />
+                </LinearLayout>
+
                 <LinearLayout
                     android:id="@+id/azure_config_section"
                     android:layout_width="match_parent"
@@ -834,7 +877,7 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:ellipsize="end"
-                            android:maxLines="1"
+                            android:maxLines="2"
                             android:textColor="@color/baba_text_secondary"
                             android:textSize="12sp"
                             tools:text="centralindia • hi-IN-MadhurNeural" />
@@ -861,6 +904,143 @@
                         android:layout_marginTop="4dp"
                         android:orientation="vertical"
                         android:visibility="gone">
+
+                        <LinearLayout
+                            android:id="@+id/azure_voice_pool_section"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="@string/label_azure_voice_pool"
+                                    android:textColor="@color/baba_text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_select_all_voices"
+                                    style="@style/Widget.Material3.Button.TextButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:minHeight="48dp"
+                                    android:minWidth="0dp"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="8dp"
+                                    android:text="@string/btn_select_all_voices"
+                                    android:textColor="@color/baba_accent_text"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <com.google.android.material.chip.ChipGroup
+                                android:id="@+id/chip_group_azure_voices"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                app:chipSpacingHorizontal="8dp"
+                                app:chipSpacingVertical="6dp"
+                                app:selectionRequired="false"
+                                app:singleSelection="false">
+
+                                <com.google.android.material.chip.Chip
+                                    android:id="@+id/chip_voice_madhur"
+                                    style="@style/Widget.Material3.Chip.Filter"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checkable="true"
+                                    android:checked="true"
+                                    android:saveEnabled="false"
+                                    android:text="@string/voice_chip_madhur"
+                                    android:textColor="@color/baba_segmented_text"
+                                    android:textSize="12sp"
+                                    app:checkedIconTint="@color/baba_primary_dark"
+                                    app:checkedIconVisible="true"
+                                    app:chipBackgroundColor="@color/baba_segmented_bg"
+                                    app:chipCornerRadius="10dp"
+                                    app:chipStrokeColor="@color/baba_segmented_stroke"
+                                    app:chipStrokeWidth="1dp" />
+
+                                <com.google.android.material.chip.Chip
+                                    android:id="@+id/chip_voice_ananya"
+                                    style="@style/Widget.Material3.Chip.Filter"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checkable="true"
+                                    android:checked="true"
+                                    android:saveEnabled="false"
+                                    android:text="@string/voice_chip_ananya"
+                                    android:textColor="@color/baba_segmented_text"
+                                    android:textSize="12sp"
+                                    app:checkedIconTint="@color/baba_primary_dark"
+                                    app:checkedIconVisible="true"
+                                    app:chipBackgroundColor="@color/baba_segmented_bg"
+                                    app:chipCornerRadius="10dp"
+                                    app:chipStrokeColor="@color/baba_segmented_stroke"
+                                    app:chipStrokeWidth="1dp" />
+
+                                <com.google.android.material.chip.Chip
+                                    android:id="@+id/chip_voice_swara"
+                                    style="@style/Widget.Material3.Chip.Filter"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checkable="true"
+                                    android:checked="true"
+                                    android:saveEnabled="false"
+                                    android:text="@string/voice_chip_swara"
+                                    android:textColor="@color/baba_segmented_text"
+                                    android:textSize="12sp"
+                                    app:checkedIconTint="@color/baba_primary_dark"
+                                    app:checkedIconVisible="true"
+                                    app:chipBackgroundColor="@color/baba_segmented_bg"
+                                    app:chipCornerRadius="10dp"
+                                    app:chipStrokeColor="@color/baba_segmented_stroke"
+                                    app:chipStrokeWidth="1dp" />
+
+                                <com.google.android.material.chip.Chip
+                                    android:id="@+id/chip_voice_prabhat"
+                                    style="@style/Widget.Material3.Chip.Filter"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checkable="true"
+                                    android:checked="true"
+                                    android:saveEnabled="false"
+                                    android:text="@string/voice_chip_prabhat"
+                                    android:textColor="@color/baba_segmented_text"
+                                    android:textSize="12sp"
+                                    app:checkedIconTint="@color/baba_primary_dark"
+                                    app:checkedIconVisible="true"
+                                    app:chipBackgroundColor="@color/baba_segmented_bg"
+                                    app:chipCornerRadius="10dp"
+                                    app:chipStrokeColor="@color/baba_segmented_stroke"
+                                    app:chipStrokeWidth="1dp" />
+
+                                <com.google.android.material.chip.Chip
+                                    android:id="@+id/chip_voice_neerja"
+                                    style="@style/Widget.Material3.Chip.Filter"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checkable="true"
+                                    android:checked="true"
+                                    android:saveEnabled="false"
+                                    android:text="@string/voice_chip_neerja"
+                                    android:textColor="@color/baba_segmented_text"
+                                    android:textSize="12sp"
+                                    app:checkedIconTint="@color/baba_primary_dark"
+                                    app:checkedIconVisible="true"
+                                    app:chipBackgroundColor="@color/baba_segmented_bg"
+                                    app:chipCornerRadius="10dp"
+                                    app:chipStrokeColor="@color/baba_segmented_stroke"
+                                    app:chipStrokeWidth="1dp" />
+                            </com.google.android.material.chip.ChipGroup>
+                        </LinearLayout>
 
                         <com.google.android.material.textfield.TextInputLayout
                             style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
@@ -895,7 +1075,9 @@
                             app:boxCornerRadiusBottomEnd="12dp"
                             app:boxCornerRadiusBottomStart="12dp"
                             app:boxCornerRadiusTopEnd="12dp"
-                            app:boxCornerRadiusTopStart="12dp">
+                            app:boxCornerRadiusTopStart="12dp"
+                            app:helperText="@string/helper_azure_voice"
+                            app:helperTextTextColor="@color/baba_text_muted">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/edit_azure_voice"

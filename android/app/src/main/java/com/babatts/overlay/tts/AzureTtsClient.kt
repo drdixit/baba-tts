@@ -24,6 +24,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class AzureSynthesisResult(
     val audioFile: File,
@@ -47,9 +48,88 @@ class AzureTtsClient(
         const val DEFAULT_REGION = "centralindia"
         const val DEFAULT_VOICE = "hi-IN-MadhurNeural"
 
+        val DEFAULT_VOICE_POOL: List<String> = listOf(
+            "hi-IN-MadhurNeural",
+            "hi-IN-AnanyaNeural",
+            "hi-IN-SwaraNeural",
+            "en-IN-PrabhatNeural",
+            "en-IN-NeerjaNeural"
+        )
+
         private val PATH_AUDIO_METADATA_REGEX = Regex("(?im)^Path:\\s*audio\\.metadata\\s*$")
         private val PATH_TURN_END_REGEX = Regex("(?im)^Path:\\s*turn\\.end\\s*$")
         private val VOICE_LOCALE_REGEX = Regex("^([a-z]{2,3}-[A-Z]{2})")
+        private val tempFileCounter = AtomicLong(0L)
+
+        internal fun sanitizeXmlChars(value: String): String {
+            if (value.isEmpty()) return value
+            val sb = StringBuilder(value.length)
+            var i = 0
+            while (i < value.length) {
+                val ch = value[i]
+                if (Character.isHighSurrogate(ch)) {
+                    if (i + 1 < value.length && Character.isLowSurrogate(value[i + 1])) {
+                        sb.append(ch).append(value[i + 1])
+                        i += 2
+                        continue
+                    }
+                    // Skip unpaired high surrogate
+                    i++
+                    continue
+                }
+                if (Character.isLowSurrogate(ch)) {
+                    // Skip unpaired low surrogate
+                    i++
+                    continue
+                }
+                val code = ch.code
+                val validXmlChar = code == 0x9 || code == 0xA || code == 0xD || (code >= 0x20 && code != 0xFFFE && code != 0xFFFF)
+                if (validXmlChar) {
+                    sb.append(ch)
+                }
+                i++
+            }
+            return sb.toString()
+        }
+
+        internal fun escapeXml(value: String): String {
+            return sanitizeXmlChars(value)
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;")
+        }
+
+        internal fun sanitizeVoiceList(voices: Iterable<String>): List<String> {
+            return voices
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals("default", ignoreCase = true) }
+                .distinct()
+        }
+
+        internal fun parseVoicePool(raw: String?): List<String> {
+            if (raw == null) return DEFAULT_VOICE_POOL
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed == "[]") return emptyList()
+            if (trimmed.startsWith("[")) {
+                return try {
+                    val arr = org.json.JSONArray(trimmed)
+                    val list = ArrayList<String>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        list.add(arr.optString(i, ""))
+                    }
+                    sanitizeVoiceList(list)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            return sanitizeVoiceList(trimmed.split(","))
+        }
+
+        internal fun serializeVoicePool(voices: Iterable<String>): String {
+            return sanitizeVoiceList(voices).joinToString(",")
+        }
 
         internal fun extractHeaderBlock(frameText: String): String {
             val sepIndex = frameText.indexOf("\r\n\r\n")
@@ -277,7 +357,12 @@ class AzureTtsClient(
         }
 
         val ws = httpClient.newWebSocket(request, listener)
-        val success = latch.await(12, TimeUnit.SECONDS)
+        val success = try {
+            latch.await(12, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
 
         val audioBytes: ByteArray
         val boundariesCopy: List<WordBoundary>
@@ -291,7 +376,10 @@ class AzureTtsClient(
             return null
         }
 
-        val cacheFile = File(context.cacheDir, "azure_tts_${System.currentTimeMillis()}.mp3")
+        val cacheFile = File(
+            context.cacheDir,
+            "azure_tts_${System.currentTimeMillis()}_${tempFileCounter.incrementAndGet()}.mp3"
+        )
         FileOutputStream(cacheFile).use { it.write(audioBytes) }
 
         return AzureSynthesisResult(cacheFile, boundariesCopy)
@@ -319,7 +407,10 @@ class AzureTtsClient(
             response.body?.bytes() ?: return null
         }
 
-        val cacheFile = File(context.cacheDir, "azure_rest_${System.currentTimeMillis()}.mp3")
+        val cacheFile = File(
+            context.cacheDir,
+            "azure_rest_${System.currentTimeMillis()}_${tempFileCounter.incrementAndGet()}.mp3"
+        )
         FileOutputStream(cacheFile).use { it.write(bodyBytes) }
 
         val durationMs = getAudioDurationMs(cacheFile)
@@ -328,10 +419,12 @@ class AzureTtsClient(
         return AzureSynthesisResult(cacheFile, wordBoundaries)
     }
 
-    private fun buildSsml(text: String, voice: String): String {
-        val lang = extractSsmlLocale(voice)
-        val cleanText = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$lang'><voice name='$voice'>$cleanText</voice></speak>"
+    internal fun buildSsml(text: String, voice: String): String {
+        val safeVoice = voice.trim().ifEmpty { DEFAULT_VOICE }
+        val lang = escapeXml(extractSsmlLocale(safeVoice))
+        val escapedVoice = escapeXml(safeVoice)
+        val cleanText = escapeXml(text)
+        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$lang'><voice name='$escapedVoice'>$cleanText</voice></speak>"
     }
 
     private fun getAudioDurationMs(file: File): Long {

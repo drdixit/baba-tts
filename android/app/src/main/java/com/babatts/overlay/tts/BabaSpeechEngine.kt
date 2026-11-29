@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import com.babatts.overlay.model.ChatMessage
 import com.babatts.overlay.model.WordBoundary
@@ -19,6 +20,7 @@ import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 /**
  * Dual-Engine Speech Controller supporting Azure Neural TTS with real-time Word Boundary highlighting
@@ -37,6 +39,14 @@ class BabaSpeechEngine(
         fun onQueueEmpty()
         fun onStateChanged(isMuted: Boolean, bannedCount: Int)
     }
+
+    internal data class SystemTtsVoiceCandidate(
+        val name: String,
+        val language: String,
+        val country: String,
+        val isNetworkConnectionRequired: Boolean,
+        val isInstalled: Boolean
+    )
 
     companion object {
         const val TAG = "BabaSpeechEngine"
@@ -79,6 +89,104 @@ class BabaSpeechEngine(
             "maro", "maaro", "bachao", "jeeto", "haaro", "khel", "khelte",
             "bhejo", "likho", "padho", "kadak", "scene"
         )
+
+        internal fun containsDevanagari(text: String): Boolean {
+            return text.any { it in '\u0900'..'\u097F' }
+        }
+
+        internal fun isHindiCapableAzureVoice(voice: String): Boolean {
+            return voice.startsWith("hi-", ignoreCase = true) ||
+                voice.contains("Multilingual", ignoreCase = true)
+        }
+
+        internal fun drawFromShuffleBag(
+            eligibleItems: List<String>,
+            shuffleBag: MutableList<String>,
+            lastItem: String?,
+            random: Random = Random.Default
+        ): String {
+            val distinctItems = eligibleItems.distinct()
+            if (distinctItems.isEmpty()) return ""
+            if (distinctItems.size == 1) return distinctItems[0]
+            val eligibleSet = distinctItems.toSet()
+            val nextIdx = shuffleBag.indexOfFirst { it in eligibleSet && it != lastItem }
+            if (nextIdx >= 0) {
+                return shuffleBag.removeAt(nextIdx)
+            }
+            shuffleBag.removeAll { it in eligibleSet }
+            val fresh = distinctItems.shuffled(random).toMutableList()
+            if (fresh.size > 1 && fresh[0] == lastItem) {
+                fresh.add(fresh.removeAt(0))
+            }
+            val chosen = fresh.removeAt(0)
+            shuffleBag.addAll(fresh)
+            return chosen
+        }
+
+        internal fun pickNextAzureVoice(
+            pool: List<String>,
+            defaultVoice: String,
+            randomEnabled: Boolean,
+            utteranceText: String,
+            shuffleBag: MutableList<String>,
+            lastVoice: String?,
+            random: Random = Random.Default
+        ): String {
+            val fallback = defaultVoice.trim()
+                .takeIf { it.isNotEmpty() && !it.equals("default", ignoreCase = true) }
+                ?: AzureTtsClient.DEFAULT_VOICE
+            if (!randomEnabled) return fallback
+
+            val cleanPool = AzureTtsClient.sanitizeVoiceList(pool)
+            if (cleanPool.isEmpty()) return fallback
+            if (cleanPool.size == 1) return cleanPool[0]
+
+            val eligiblePool = if (containsDevanagari(utteranceText)) {
+                val hindiOnly = cleanPool.filter { isHindiCapableAzureVoice(it) }
+                if (hindiOnly.isNotEmpty()) hindiOnly else cleanPool
+            } else {
+                cleanPool
+            }
+
+            return drawFromShuffleBag(eligiblePool, shuffleBag, lastVoice, random)
+        }
+
+        internal fun chooseSystemTtsVoiceCandidate(
+            candidates: List<SystemTtsVoiceCandidate>,
+            targetLocale: Locale,
+            randomEnabled: Boolean,
+            shuffleBag: MutableList<String>,
+            lastVoiceName: String?,
+            random: Random = Random.Default
+        ): SystemTtsVoiceCandidate? {
+            if (!randomEnabled) return null
+            val installedLangMatches = candidates.filter {
+                it.isInstalled &&
+                    it.name.isNotBlank() &&
+                    it.language.equals(targetLocale.language, ignoreCase = true)
+            }
+            if (installedLangMatches.isEmpty()) return null
+
+            val targetCountry = targetLocale.country
+            val exactCountryMatches = if (targetCountry.isNotBlank()) {
+                installedLangMatches.filter { it.country.equals(targetCountry, ignoreCase = true) }
+            } else {
+                emptyList()
+            }
+            val localePool = if (exactCountryMatches.isNotEmpty()) exactCountryMatches else installedLangMatches
+            val localOnly = localePool.filter { !it.isNetworkConnectionRequired }
+            val effectivePool = (if (localOnly.isNotEmpty()) localOnly else localePool).distinctBy { it.name }
+
+            if (effectivePool.size == 1) return effectivePool[0]
+
+            val chosenName = drawFromShuffleBag(
+                eligibleItems = effectivePool.map { it.name },
+                shuffleBag = shuffleBag,
+                lastItem = lastVoiceName,
+                random = random
+            )
+            return effectivePool.firstOrNull { it.name == chosenName } ?: effectivePool[0]
+        }
 
         internal fun isHindiOrHinglishText(text: String): Boolean {
             if (text.any { it in '\u0900'..'\u097F' }) return true
@@ -171,6 +279,18 @@ class BabaSpeechEngine(
 
     @Volatile
     var systemLanguageMode: String = SYSTEM_LANG_HINGLISH
+
+    @Volatile
+    var randomVoicePerChat: Boolean = true
+        private set
+
+    private var azureVoicePool: List<String> = AzureTtsClient.DEFAULT_VOICE_POOL
+    private val azureShuffleBag = mutableListOf<String>()
+    private var lastAzureVoice: String? = null
+
+    private val systemVoiceShuffleBag = mutableListOf<String>()
+    private var lastSystemVoiceName: String? = null
+    private var lastAppliedTtsVoiceName: String? = null
 
     @Volatile
     private var hasHiIn: Boolean = false
@@ -297,12 +417,17 @@ class BabaSpeechEngine(
                     hasEnUs = hasEnUs
                 )
                 val result = engine.setLanguage(initialLocale)
-                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                val appliedLocale = if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                     val fallback = Locale.getDefault()
                     engine.language = fallback
-                    lastAppliedTtsLocale = fallback
+                    fallback
                 } else {
-                    lastAppliedTtsLocale = initialLocale
+                    initialLocale
+                }
+                synchronized(queueLock) {
+                    lastAppliedTtsLocale = appliedLocale
+                    lastAppliedTtsVoiceName = null
+                    isSystemTtsInitialized = true
                 }
 
                 val audioAttributes = AudioAttributes.Builder()
@@ -363,10 +488,60 @@ class BabaSpeechEngine(
                     }
                 })
 
-                isSystemTtsInitialized = true
                 Log.i(TAG, "System TTS ready as fallback engine")
             }
         }
+    }
+
+    fun updateAzureVoiceConfig(pool: List<String>, randomEnabled: Boolean) {
+        synchronized(queueLock) {
+            azureVoicePool = AzureTtsClient.sanitizeVoiceList(pool)
+            randomVoicePerChat = randomEnabled
+            azureShuffleBag.clear()
+            if (!randomEnabled) {
+                systemVoiceShuffleBag.clear()
+                lastAppliedTtsVoiceName = null
+            }
+        }
+    }
+
+    private fun selectAzureVoiceLocked(utteranceText: String): String {
+        val chosen = pickNextAzureVoice(
+            pool = azureVoicePool,
+            defaultVoice = azureClient.defaultVoice,
+            randomEnabled = randomVoicePerChat,
+            utteranceText = utteranceText,
+            shuffleBag = azureShuffleBag,
+            lastVoice = lastAzureVoice
+        )
+        lastAzureVoice = chosen
+        return chosen
+    }
+
+    private fun selectSystemTtsVoiceLocked(availableVoices: List<Voice>, targetLocale: Locale): Voice? {
+        if (!randomVoicePerChat || availableVoices.isEmpty()) return null
+
+        val candidates = availableVoices.map { voice ->
+            val locale = voice.locale
+            val features = voice.features
+            val notInstalled = features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+            SystemTtsVoiceCandidate(
+                name = voice.name.orEmpty(),
+                language = locale?.language.orEmpty(),
+                country = locale?.country.orEmpty(),
+                isNetworkConnectionRequired = voice.isNetworkConnectionRequired,
+                isInstalled = locale != null && !notInstalled
+            )
+        }
+        val chosen = chooseSystemTtsVoiceCandidate(
+            candidates = candidates,
+            targetLocale = targetLocale,
+            randomEnabled = true,
+            shuffleBag = systemVoiceShuffleBag,
+            lastVoiceName = lastSystemVoiceName
+        ) ?: return null
+        lastSystemVoiceName = chosen.name
+        return availableVoices.firstOrNull { it.name == chosen.name }
     }
 
     fun isAuthorBanned(author: String, authorId: String? = null): Boolean {
@@ -617,21 +792,22 @@ class BabaSpeechEngine(
         lastHighlightedIndex = -1
 
         if (activeEngine == ENGINE_AZURE && azureClient.key.isNotBlank()) {
-            synthesizeAndPlayAzure(next, generation)
+            val chosenVoice = selectAzureVoiceLocked(next.text)
+            synthesizeAndPlayAzure(next, generation, chosenVoice)
         } else {
             speakViaSystemTts(next, generation)
         }
         return false
     }
 
-    private fun synthesizeAndPlayAzure(message: ChatMessage, generation: Long) {
+    private fun synthesizeAndPlayAzure(message: ChatMessage, generation: Long, voice: String) {
         if (isShutDown) return
         try {
             bgExecutor.execute {
                 if (isShutDown || speechGeneration.get() != generation || isMuted) return@execute
 
                 val speechText = "${message.author} says: ${message.text}"
-                val result = azureClient.synthesize(speechText)
+                val result = azureClient.synthesize(speechText, voice)
 
                 if (result != null && result.audioFile.exists()) {
                     if (isShutDown || speechGeneration.get() != generation || isMuted) {
@@ -740,6 +916,17 @@ class BabaSpeechEngine(
     }
 
     private fun speakViaSystemTts(message: ChatMessage, generation: Long) {
+        // Snapshot engine voices outside queueLock to avoid holding the lock across Binder IPC
+        val availableVoicesSnapshot = if (randomVoicePerChat && isSystemTtsInitialized) {
+            try {
+                tts?.voices?.toList().orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+
         val result: Int
         synchronized(queueLock) {
             if (isShutDown || speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id) {
@@ -761,12 +948,32 @@ class BabaSpeechEngine(
                         hasEnIn = hasEnIn,
                         hasEnUs = hasEnUs
                     )
-                    if (targetLocale != lastAppliedTtsLocale) {
+                    val chosenVoice = selectSystemTtsVoiceLocked(availableVoicesSnapshot, targetLocale)
+                    var appliedVoice = false
+                    if (chosenVoice != null) {
+                        if (chosenVoice.name == lastAppliedTtsVoiceName) {
+                            appliedVoice = true
+                        } else {
+                            val voiceRes = try {
+                                engine.setVoice(chosenVoice)
+                            } catch (_: Exception) {
+                                TextToSpeech.ERROR
+                            }
+                            if (voiceRes == TextToSpeech.SUCCESS) {
+                                lastAppliedTtsVoiceName = chosenVoice.name
+                                lastAppliedTtsLocale = null
+                                appliedVoice = true
+                            }
+                        }
+                    }
+
+                    if (!appliedVoice && targetLocale != lastAppliedTtsLocale) {
                         val langRes = engine.setLanguage(targetLocale)
                         if (langRes != TextToSpeech.LANG_MISSING_DATA &&
                             langRes != TextToSpeech.LANG_NOT_SUPPORTED
                         ) {
                             lastAppliedTtsLocale = targetLocale
+                            lastAppliedTtsVoiceName = null
                         }
                     }
                 }
