@@ -37,6 +37,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import com.babatts.overlay.R
+import com.babatts.overlay.capture.TtsSpeakingState
 import com.babatts.overlay.model.ChatMessage
 import com.babatts.overlay.model.WordBoundary
 import com.babatts.overlay.tts.AzureTtsClient
@@ -473,7 +474,16 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         minFlingVelocity = viewConfig.scaledMinimumFlingVelocity.toFloat()
 
         createNotificationChannel()
-        startForegroundWithNotification()
+        try {
+            startForegroundWithNotification()
+        } catch (e: Exception) {
+            // A sticky restart in the background can be refused on Android 15+ before any
+            // overlay window exists; stop quietly instead of crashing mid-game.
+            Log.w(TAG, "Unable to enter foreground; stopping FloatingOverlayService", e)
+            isRunning = false
+            stopSelf()
+            return
+        }
 
         if (!hasOverlayPermission()) {
             Log.w(TAG, "SYSTEM_ALERT_WINDOW permission missing; stopping FloatingOverlayService")
@@ -569,6 +579,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         }
         when (intent?.action) {
             ACTION_STOP -> {
+                TtsSpeakingState.setSpeaking(false)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -578,16 +589,25 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
                 val platform = intent.getStringExtra(EXTRA_PLATFORM) ?: "YouTube"
                 speechEngine.enqueue(ChatMessage(author = author, platform = platform, text = text))
             }
-            ACTION_SKIP -> speechEngine.skip()
+            ACTION_SKIP -> {
+                TtsSpeakingState.setSpeaking(false)
+                speechEngine.skip()
+            }
             ACTION_BAN -> {
                 val author = intent.getStringExtra(EXTRA_AUTHOR).orEmpty()
                 val authorId = intent.getStringExtra(EXTRA_AUTHOR_ID)
                 if (author.isNotBlank() || !authorId.isNullOrBlank()) {
                     speechEngine.banAuthor(author, authorId)
+                    if (speechEngine.currentSpeakingMessage == null) {
+                        TtsSpeakingState.setSpeaking(false)
+                    }
                 }
             }
             ACTION_MUTE -> {
                 val muted = speechEngine.toggleMute()
+                if (muted) {
+                    TtsSpeakingState.setSpeaking(false)
+                }
                 btnMute?.text = if (muted) "🔊 Unmute" else "🔇 Mute"
             }
             ACTION_START, ACTION_UPDATE_CONFIG -> {
@@ -777,6 +797,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         applySubtitleMaxWidth()
 
         btnSkip?.setOnClickListener {
+            TtsSpeakingState.setSpeaking(false)
             speechEngine.skip()
             rescheduleIdleControlsTimeout()
         }
@@ -784,11 +805,17 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
             val target = speechEngine.currentSpeakingMessage ?: speechEngine.lastSpokenMessage
             if (target != null && (target.author.isNotBlank() || !target.authorId.isNullOrBlank())) {
                 speechEngine.banAuthor(target.author, target.authorId)
+                if (speechEngine.currentSpeakingMessage == null) {
+                    TtsSpeakingState.setSpeaking(false)
+                }
             }
             rescheduleIdleControlsTimeout()
         }
         btnMute?.setOnClickListener {
             val muted = speechEngine.toggleMute()
+            if (muted) {
+                TtsSpeakingState.setSpeaking(false)
+            }
             btnMute?.text = if (muted) "🔊 Unmute" else "🔇 Mute"
             rescheduleIdleControlsTimeout()
         }
@@ -1237,6 +1264,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         skipFeedbackActive = true
         mainHandler.removeCallbacks(idleCollapseRunnable)
         deferredIdleCollapse = false
+        TtsSpeakingState.setSpeaking(false)
         speechEngine.skip()
 
         val exitDistance = swipeDirection * dpToPx(56).toFloat()
@@ -1343,6 +1371,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     // --- SpeechEventListener Callbacks ---
 
     override fun onSpeechStarted(message: ChatMessage, wordBoundaries: List<WordBoundary>) {
+        TtsSpeakingState.setSpeaking(true)
         mainHandler.post {
             transitionToSpeaking(message, wordBoundaries)
         }
@@ -1356,6 +1385,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     }
 
     override fun onSpeechCompleted(message: ChatMessage) {
+        TtsSpeakingState.setSpeaking(false)
         mainHandler.post {
             if (activeMessageId != message.id) return@post
             activeMessageId = null
@@ -1371,6 +1401,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
     }
 
     override fun onQueueEmpty() {
+        TtsSpeakingState.setSpeaking(false)
         mainHandler.post {
             mainHandler.removeCallbacks(idleCollapseRunnable)
             val delayMs = if (skipFeedbackActive) 900L else 2500L
@@ -1583,7 +1614,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.baba_mascot)
             .setContentTitle("Baba TTS Floating HUD")
-            .setContentText("Active streaming overlay (Streamlabs audio capture ready)")
+            .setContentText("TTS overlay is active")
             .setContentIntent(pendingMain)
             .setOngoing(true)
             .addAction(R.drawable.baba_mascot, "Skip", pendingSkip)
@@ -1605,6 +1636,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        TtsSpeakingState.setSpeaking(false)
         isRunning = false
         isTouchActive = false
         deferredIdleCollapse = false

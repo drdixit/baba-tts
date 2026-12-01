@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="baba_capture_prefs.xml" />
+    <exclude domain="sharedpref" path="baba_overlay_prefs.xml" />
+    <exclude domain="sharedpref" path="baba_settings_prefs.xml" />
+</full-backup-content>

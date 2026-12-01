@@ -1355,4 +1355,28 @@ class AudioAndQueueTest {
             MainActivity.formatAzureSummary("centralindia", "hi-IN-MadhurNeural", "", true, emptyList())
         )
     }
+
+    @Test
+    fun wordTrackerWakesAtNextWordWithinBounds() {
+        val b = listOf(
+            WordBoundary("a", 0L, 100L),
+            WordBoundary("b", 300L, 100L),
+            WordBoundary("c", 2000L, 100L)
+        )
+        assertEquals(200L, BabaSpeechEngine.nextTrackerDelayMs(b, 0, 100L))
+        // Next word already due -> minimum delay, not zero.
+        assertEquals(16L, BabaSpeechEngine.nextTrackerDelayMs(b, 0, 300L))
+        // Long gap is capped so pauses/seeks are still noticed.
+        assertEquals(250L, BabaSpeechEngine.nextTrackerDelayMs(b, 1, 400L))
+        // Last word -> max delay.
+        assertEquals(250L, BabaSpeechEngine.nextTrackerDelayMs(b, 2, 2050L))
+        // Before the first word (index -1).
+        assertEquals(50L, BabaSpeechEngine.nextTrackerDelayMs(b.drop(1), -1, 250L))
+    }
+
+    @Test
+    fun azureRestBackoffOnlyForFailuresThatHitEveryMessage() {
+        for (code in listOf(401, 403, 429, 500, 503)) assertTrue(AzureTtsClient.isGlobalRestFailure(code))
+        for (code in listOf(400, 404, 415)) assertFalse(AzureTtsClient.isGlobalRestFailure(code))
+    }
 }

@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
-    <solid android:color="#20E11D48" />
+    android:shape="rectangle">
+    <corners android:radius="11dp" />
+    <solid android:color="@color/baba_brand_cyan" />
     <stroke
-        android:width="2dp"
-        android:color="@color/baba_primary" />
+        android:width="1.5dp"
+        android:color="@color/baba_primary_soft_border" />
 </shape>

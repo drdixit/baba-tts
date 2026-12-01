@@ -2,7 +2,10 @@ package com.babatts.overlay.tts
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,14 +14,20 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import com.babatts.overlay.capture.CaptureConfig
+import com.babatts.overlay.capture.TtsSpeakingState
+import com.babatts.overlay.capture.TtsStreamAudioBus
 import com.babatts.overlay.model.ChatMessage
 import com.babatts.overlay.model.WordBoundary
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
@@ -59,6 +68,40 @@ class BabaSpeechEngine(
 
         internal val LOCALE_HI_IN: Locale = Locale.forLanguageTag("hi-IN")
         internal val LOCALE_EN_IN: Locale = Locale.forLanguageTag("en-IN")
+
+        /** Oldest normal chat messages are dropped past this so TTS never falls minutes behind. */
+        internal const val MAX_PENDING_MESSAGES = 25
+
+        /** Extra time past the estimated length before a System TTS utterance counts as stuck. */
+        private const val SYSTEM_TTS_WATCHDOG_GRACE_MS = 8_000L
+        /** Minimum gap between rebinds of a System TTS engine that stopped responding. */
+        private const val SYSTEM_TTS_REBIND_MIN_INTERVAL_MS = 30_000L
+
+        /** Bounds for the word-highlight tracker: next tick at the next word, never faster/slower. */
+        private const val TRACKER_MIN_DELAY_MS = 16L
+        private const val TRACKER_MAX_DELAY_MS = 250L
+
+        internal fun nextTrackerDelayMs(boundaries: List<WordBoundary>, activeIndex: Int, positionMs: Long): Long {
+            val next = boundaries.getOrNull(activeIndex + 1) ?: return TRACKER_MAX_DELAY_MS
+            return (next.offsetMs - positionMs).coerceIn(TRACKER_MIN_DELAY_MS, TRACKER_MAX_DELAY_MS)
+        }
+
+        /** setAllowedCapturePolicy is API 29+; older devices have no playback capture anyway. */
+        internal fun speechAudioAttributes(allowCapture: Boolean = true): AudioAttributes {
+            val builder = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setAllowedCapturePolicy(
+                    if (allowCapture) AudioAttributes.ALLOW_CAPTURE_BY_ALL
+                    else AudioAttributes.ALLOW_CAPTURE_BY_NONE
+                )
+            }
+            return builder.build()
+        }
+
+        private const val SYNTH_UTTERANCE_PREFIX = "synth_file_"
+        private const val SYSTEM_SYNTH_TIMEOUT_MS = 10_000L
 
         private const val PREF_BANNED_AUTHORS = "banned_authors"
         private const val PREF_BANNED_AUTHOR_IDS = "banned_author_ids"
@@ -310,6 +353,39 @@ class BabaSpeechEngine(
 
     @Volatile
     private var isSystemTtsInitialized = false
+    /** True once onInit reported failure; until then messages wait instead of being dropped. */
+    @Volatile
+    private var systemTtsInitFailed = false
+    /** Engine voices, read once in onInit; getVoices() is a large Binder call. */
+    @Volatile
+    private var cachedSystemVoices: List<Voice> = emptyList()
+    @Volatile
+    private var lastSystemTtsRebindMs = 0L
+    /** Prepared Azure player posted to main but not yet taken; shutdown() releases it. */
+    private val pendingPreparedPlayers = ConcurrentHashMap.newKeySet<Pair<MediaPlayer, File>>()
+    private class PendingFileSynthesis(
+        val latch: CountDownLatch,
+        val file: File,
+        val generation: Long,
+        @Volatile var succeeded: Boolean = false
+    )
+    private val pendingSyntheses = ConcurrentHashMap<String, PendingFileSynthesis>()
+
+    private class DirectPcmHandle(val generation: Long) {
+        val cancelled = AtomicBoolean(false)
+        val trackLock = Any()
+        @Volatile
+        var audioTrack: AudioTrack? = null
+        @Volatile
+        var useAudioTrack: Boolean = false
+        @Volatile
+        var playbackStartElapsedMs: Long = 0L
+        @Volatile
+        var feederThread: Thread? = null
+    }
+
+    @Volatile
+    private var activeDirectHandle: DirectPcmHandle? = null
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
     @Volatile
@@ -349,30 +425,61 @@ class BabaSpeechEngine(
     @Volatile
     private var systemRangeStartReceived = false
 
-    // High-frequency word tracking runnable for Azure MediaPlayer playback
+    // High-frequency word tracking runnable for Azure MediaPlayer & direct PCM AudioTrack playback
     private val wordTrackerRunnable = object : Runnable {
         override fun run() {
+            val direct = activeDirectHandle
             val mp = mediaPlayer
             val msg = currentSpeakingMessage
             val boundaries = currentWordBoundaries
-            if (mp != null && msg != null && boundaries.isNotEmpty()) {
-                val currentPos = try {
-                    if (mp.isPlaying) mp.currentPosition.toLong() else -1L
-                } catch (_: IllegalStateException) {
+            if (msg != null && boundaries.isNotEmpty() && (direct != null || mp != null)) {
+                val currentPos = if (direct != null && !direct.cancelled.get()) {
+                    directPlaybackPositionMs(direct)
+                } else if (mp != null) {
+                    try {
+                        if (mp.isPlaying) mp.currentPosition.toLong() else -1L
+                    } catch (_: IllegalStateException) {
+                        -1L
+                    }
+                } else {
                     -1L
                 }
+                var delayMs = 25L
                 if (currentPos >= 0L) {
                     val activeIndex = findActiveBoundaryIndex(boundaries, currentPos)
                     if (activeIndex != lastHighlightedIndex && activeIndex in boundaries.indices) {
                         lastHighlightedIndex = activeIndex
                         listener.onWordHighlighted(msg, activeIndex, boundaries)
                     }
+                    // Wake at the next word instead of polling the player 40 times a second.
+                    delayMs = nextTrackerDelayMs(boundaries, activeIndex, currentPos)
                 }
-                if (mediaPlayer === mp) {
-                    mainHandler.postDelayed(this, 25)
+                if ((direct != null && activeDirectHandle === direct && !direct.cancelled.get()) ||
+                    (direct == null && mediaPlayer === mp)
+                ) {
+                    mainHandler.postDelayed(this, delayMs)
                 }
             }
         }
+    }
+
+    private fun directPlaybackPositionMs(handle: DirectPcmHandle): Long {
+        synchronized(handle.trackLock) {
+            val track = handle.audioTrack
+            if (handle.useAudioTrack && track != null) {
+                try {
+                    if (track.state == AudioTrack.STATE_INITIALIZED &&
+                        track.playState == AudioTrack.PLAYSTATE_PLAYING
+                    ) {
+                        val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        return (head * 1000L) / CaptureConfig.AUDIO_SAMPLE_RATE
+                    }
+                } catch (_: IllegalStateException) {
+                }
+            }
+        }
+        val start = handle.playbackStartElapsedMs
+        return if (start > 0L) (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L) else -1L
     }
 
     // Fallback pacing runnable for System TTS engines that do not emit onRangeStart
@@ -387,7 +494,10 @@ class BabaSpeechEngine(
                     lastHighlightedIndex = activeIndex
                     listener.onWordHighlighted(msg, activeIndex, boundaries)
                 }
-                mainHandler.postDelayed(this, 40)
+                // Stop once the last word is lit; otherwise wake at the next word.
+                if (activeIndex < boundaries.lastIndex) {
+                    mainHandler.postDelayed(this, nextTrackerDelayMs(boundaries, activeIndex, elapsedMs))
+                }
             }
         }
     }
@@ -405,6 +515,7 @@ class BabaSpeechEngine(
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.let { engine ->
+                TtsSpeakingState.defaultTtsEnginePackage = runCatching { engine.defaultEngine }.getOrNull()
                 hasHiIn = isLocaleSupported(engine, LOCALE_HI_IN)
                 hasEnIn = isLocaleSupported(engine, LOCALE_EN_IN)
                 hasEnUs = isLocaleSupported(engine, Locale.US)
@@ -424,22 +535,17 @@ class BabaSpeechEngine(
                 } else {
                     initialLocale
                 }
-                synchronized(queueLock) {
-                    lastAppliedTtsLocale = appliedLocale
-                    lastAppliedTtsVoiceName = null
-                    isSystemTtsInitialized = true
+
+                engine.setAudioAttributes(speechAudioAttributes())
+                cachedSystemVoices = try {
+                    engine.voices?.toList().orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
                 }
-
-                val audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
-                    .build()
-
-                engine.setAudioAttributes(audioAttributes)
 
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
+                        if (utteranceId?.startsWith(SYNTH_UTTERANCE_PREFIX) == true) return
                         mainHandler.post {
                             val msg = currentSpeakingMessage ?: return@post
                             if (utteranceId != null && utteranceId != msg.id) return@post
@@ -453,6 +559,13 @@ class BabaSpeechEngine(
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        if (utteranceId?.startsWith(SYNTH_UTTERANCE_PREFIX) == true) {
+                            pendingSyntheses.remove(utteranceId)?.let { req ->
+                                req.succeeded = true
+                                req.latch.countDown()
+                            }
+                            return
+                        }
                         mainHandler.post {
                             val msg = currentSpeakingMessage ?: return@post
                             if (utteranceId != null && utteranceId != msg.id) return@post
@@ -462,6 +575,13 @@ class BabaSpeechEngine(
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        if (utteranceId?.startsWith(SYNTH_UTTERANCE_PREFIX) == true) {
+                            pendingSyntheses.remove(utteranceId)?.let { req ->
+                                req.succeeded = false
+                                req.latch.countDown()
+                            }
+                            return
+                        }
                         Log.e(TAG, "System TTS error on utterance: $utteranceId")
                         mainHandler.post {
                             val msg = currentSpeakingMessage ?: return@post
@@ -470,7 +590,29 @@ class BabaSpeechEngine(
                         }
                     }
 
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId?.startsWith(SYNTH_UTTERANCE_PREFIX) == true) {
+                            pendingSyntheses.remove(utteranceId)?.let { req ->
+                                req.succeeded = false
+                                req.latch.countDown()
+                            }
+                            return
+                        }
+                        @Suppress("DEPRECATION")
+                        onError(utteranceId)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        if (utteranceId?.startsWith(SYNTH_UTTERANCE_PREFIX) == true) {
+                            pendingSyntheses.remove(utteranceId)?.let { req ->
+                                req.succeeded = false
+                                req.latch.countDown()
+                            }
+                        }
+                    }
+
                     override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                        if (utteranceId?.startsWith(SYNTH_UTTERANCE_PREFIX) == true) return
                         mainHandler.post {
                             val msg = currentSpeakingMessage ?: return@post
                             if (utteranceId != null && utteranceId != msg.id) return@post
@@ -488,9 +630,21 @@ class BabaSpeechEngine(
                     }
                 })
 
+                // Mark ready only after attributes and the progress listener are in place, so no
+                // message is spoken without its start/done callbacks.
+                synchronized(queueLock) {
+                    lastAppliedTtsLocale = appliedLocale
+                    lastAppliedTtsVoiceName = null
+                    isSystemTtsInitialized = true
+                }
                 Log.i(TAG, "System TTS ready as fallback engine")
             }
+        } else {
+            Log.e(TAG, "System TTS init failed: $status")
+            systemTtsInitFailed = true
         }
+        // Speak anything that arrived while the engine was starting.
+        mainHandler.post { processNextInQueue() }
     }
 
     fun updateAzureVoiceConfig(pool: List<String>, randomEnabled: Boolean) {
@@ -581,6 +735,9 @@ class BabaSpeechEngine(
             if (isPriority) {
                 priorityQueue.offerLast(message)
             } else {
+                while (queue.size >= MAX_PENDING_MESSAGES) {
+                    queue.pollFirst()?.let { Log.d(TAG, "Queue full; dropping oldest message ${it.id}") }
+                }
                 queue.offerLast(message)
             }
             notifyQueueEmpty = if (currentSpeakingMessage == null) {
@@ -722,6 +879,32 @@ class BabaSpeechEngine(
     private fun stopCurrentPlaybackLocked() {
         mainHandler.removeCallbacks(wordTrackerRunnable)
         mainHandler.removeCallbacks(systemFallbackTrackerRunnable)
+        activeDirectHandle?.let { handle ->
+            handle.cancelled.set(true)
+            handle.feederThread?.interrupt()
+            synchronized(handle.trackLock) {
+                handle.audioTrack?.let { track ->
+                    try {
+                        if (track.state == AudioTrack.STATE_INITIALIZED) {
+                            track.pause()
+                            track.flush()
+                        }
+                    } catch (_: IllegalStateException) {
+                    }
+                }
+            }
+        }
+        activeDirectHandle = null
+        TtsStreamAudioBus.clear()
+
+        for ((id, req) in pendingSyntheses.entries.toList()) {
+            if (pendingSyntheses.remove(id, req)) {
+                req.succeeded = false
+                req.latch.countDown()
+                req.file.delete()
+            }
+        }
+
         try {
             mediaPlayer?.setOnCompletionListener(null)
             mediaPlayer?.setOnErrorListener(null)
@@ -742,6 +925,18 @@ class BabaSpeechEngine(
         synchronized(queueLock) {
             mainHandler.removeCallbacks(wordTrackerRunnable)
             mainHandler.removeCallbacks(systemFallbackTrackerRunnable)
+            activeDirectHandle = null
+            TtsStreamAudioBus.clear()
+            // Free the finished player now rather than when the next Azure message arrives.
+            mediaPlayer?.let { mp ->
+                try {
+                    mp.setOnCompletionListener(null)
+                    mp.setOnErrorListener(null)
+                    mp.release()
+                } catch (_: Exception) {
+                }
+            }
+            mediaPlayer = null
             currentAudioFile?.delete()
             currentAudioFile = null
             finished = currentSpeakingMessage
@@ -814,8 +1009,62 @@ class BabaSpeechEngine(
                         result.audioFile.delete()
                         return@execute
                     }
-                    mainHandler.post {
-                        playAudioFileWithBoundaries(message, result.audioFile, result.wordBoundaries, generation)
+                    if (TtsStreamAudioBus.hasActiveConsumer()) {
+                        val decoded = PcmAudioDecoder.decodeAudioFileToStereo48kPcm(result.audioFile) {
+                            isShutDown || speechGeneration.get() != generation || isMuted
+                        }
+                        if (decoded != null) {
+                            result.audioFile.delete()
+                            if (isShutDown || speechGeneration.get() != generation || isMuted) {
+                                return@execute
+                            }
+                            mainHandler.post {
+                                playDirectPcmWithBoundaries(
+                                    message = message,
+                                    pcmBytes = decoded.pcmBytes,
+                                    boundaries = result.wordBoundaries,
+                                    generation = generation
+                                )
+                            }
+                            return@execute
+                        }
+                        if (isShutDown || speechGeneration.get() != generation || isMuted) {
+                            result.audioFile.delete()
+                            return@execute
+                        }
+                    }
+                    // Creating and preparing a MediaPlayer is mediaserver IPC; keep it off the
+                    // main thread so the overlay doesn't stall while a game is running.
+                    val prepared = try {
+                        MediaPlayer().apply {
+                            setAudioAttributes(speechAudioAttributes(allowCapture = true))
+                            setDataSource(result.audioFile.absolutePath)
+                            prepare()
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to prepare Azure audio: ${e.message}")
+                        null
+                    }
+                    if (prepared == null) {
+                        result.audioFile.delete()
+                        mainHandler.post { speakViaSystemTts(message, generation) }
+                        return@execute
+                    }
+                    val pending = prepared to result.audioFile
+                    pendingPreparedPlayers.add(pending)
+                    if (isShutDown) {
+                        if (pendingPreparedPlayers.remove(pending)) {
+                            prepared.release()
+                            result.audioFile.delete()
+                        }
+                        return@execute
+                    }
+                    val posted = mainHandler.post {
+                        playAudioFileWithBoundaries(message, result.audioFile, result.wordBoundaries, generation, prepared)
+                    }
+                    if (!posted) {
+                        prepared.release()
+                        result.audioFile.delete()
                     }
                 } else {
                     Log.w(TAG, "Azure synthesis failed, falling back to System TTS")
@@ -833,16 +1082,19 @@ class BabaSpeechEngine(
         message: ChatMessage,
         file: File,
         boundaries: List<WordBoundary>,
-        generation: Long
+        generation: Long,
+        mp: MediaPlayer
     ) {
+        pendingPreparedPlayers.removeAll { it.first === mp }
         synchronized(queueLock) {
             if (speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id || isMuted) {
+                runCatching { mp.release() }
                 file.delete()
                 return
             }
         }
 
-        var localPlayer: MediaPlayer? = null
+        var localPlayer: MediaPlayer? = mp
         try {
             synchronized(queueLock) {
                 stopCurrentPlaybackLocked()
@@ -850,18 +1102,6 @@ class BabaSpeechEngine(
                 currentWordBoundaries = boundaries
                 lastHighlightedIndex = -1
             }
-
-            val mp = MediaPlayer()
-            localPlayer = mp
-            val audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
-                .build()
-
-            mp.setAudioAttributes(audioAttributes)
-            mp.setDataSource(file.absolutePath)
-            mp.prepare()
 
             mp.setOnCompletionListener {
                 if (speechGeneration.get() == generation && currentSpeakingMessage?.id == message.id) {
@@ -915,21 +1155,428 @@ class BabaSpeechEngine(
         }
     }
 
-    private fun speakViaSystemTts(message: ChatMessage, generation: Long) {
-        // Snapshot engine voices outside queueLock to avoid holding the lock across Binder IPC
-        val availableVoicesSnapshot = if (randomVoicePerChat && isSystemTtsInitialized) {
-            try {
-                tts?.voices?.toList().orEmpty()
-            } catch (_: Exception) {
-                emptyList()
+    private fun playDirectPcmWithBoundaries(
+        message: ChatMessage,
+        pcmBytes: ByteArray,
+        boundaries: List<WordBoundary>,
+        generation: Long
+    ) {
+        synchronized(queueLock) {
+            if (isShutDown || speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id || isMuted) {
+                return
             }
-        } else {
-            emptyList()
+            if (pcmBytes.size < 4) {
+                // Fall through outside lock to complete this utterance cleanly.
+            } else {
+                stopCurrentPlaybackLocked()
+            }
         }
+        if (pcmBytes.size < 4) {
+            handleSpeechDone()
+            return
+        }
+
+        val directBusActive = TtsStreamAudioBus.hasActiveConsumer()
+        val sampleRate = CaptureConfig.AUDIO_SAMPLE_RATE
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bufferBytes = if (minBuf > 0) {
+            maxOf(minBuf, TtsStreamAudioBus.CHUNK_BYTES * 4)
+        } else {
+            TtsStreamAudioBus.CHUNK_BYTES * 4
+        }
+
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(speechAudioAttributes(allowCapture = !directBusActive))
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+                .takeIf { it.state == AudioTrack.STATE_INITIALIZED }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to build AudioTrack for direct PCM playback: ${e.message}")
+            null
+        }
+
+        val handle = DirectPcmHandle(generation).apply {
+            audioTrack = track
+            useAudioTrack = track != null
+        }
+
+        synchronized(queueLock) {
+            if (isShutDown || speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id || isMuted) {
+                runCatching { track?.release() }
+                return
+            }
+            currentWordBoundaries = boundaries
+            lastHighlightedIndex = -1
+            activeDirectHandle = handle
+            hasEmittedSpeechStarted = true
+        }
+
+        TtsStreamAudioBus.beginUtterance(generation)
+        if (track != null) {
+            try {
+                track.play()
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioTrack.play failed; continuing stream-only pacing: ${e.message}")
+                handle.useAudioTrack = false
+            }
+        }
+        handle.playbackStartElapsedMs = SystemClock.elapsedRealtime()
+
+        listener.onSpeechStarted(message, boundaries)
+        mainHandler.post(wordTrackerRunnable)
+
+        val feeder = Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            val totalFrames = (pcmBytes.size / 4).toLong()
+            var offset = 0
+            var nextWallDeadlineMs = SystemClock.elapsedRealtime()
+
+            try {
+                while (offset < pcmBytes.size &&
+                    !handle.cancelled.get() &&
+                    !isShutDown &&
+                    speechGeneration.get() == generation &&
+                    !isMuted
+                ) {
+                    val remaining = pcmBytes.size - offset
+                    val chunkLen = minOf(TtsStreamAudioBus.CHUNK_BYTES, remaining)
+                    val alignedLen = chunkLen - (chunkLen % 4)
+                    if (alignedLen <= 0) break
+
+                    TtsStreamAudioBus.writePcm(generation, pcmBytes, offset, alignedLen)
+
+                    if (handle.useAudioTrack) {
+                        val activeTrack = handle.audioTrack
+                        if (activeTrack != null) {
+                            var trackOff = 0
+                            var stalledWrites = 0
+                            while (trackOff < alignedLen &&
+                                !handle.cancelled.get() &&
+                                !isShutDown &&
+                                speechGeneration.get() == generation &&
+                                !isMuted
+                            ) {
+                                val written = try {
+                                    activeTrack.write(
+                                        pcmBytes,
+                                        offset + trackOff,
+                                        alignedLen - trackOff,
+                                        AudioTrack.WRITE_BLOCKING
+                                    )
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "AudioTrack.write threw; falling back to wall pacing: ${e.message}")
+                                    -1
+                                }
+                                if (written < 0) {
+                                    handle.useAudioTrack = false
+                                    nextWallDeadlineMs = SystemClock.elapsedRealtime() + chunkDurationMs(alignedLen - trackOff)
+                                    break
+                                } else if (written == 0) {
+                                    stalledWrites++
+                                    if (stalledWrites >= 10) {
+                                        handle.useAudioTrack = false
+                                        nextWallDeadlineMs = SystemClock.elapsedRealtime() + chunkDurationMs(alignedLen - trackOff)
+                                        break
+                                    }
+                                    try {
+                                        Thread.sleep(5L)
+                                    } catch (_: InterruptedException) {
+                                        break
+                                    }
+                                } else {
+                                    trackOff += written
+                                    stalledWrites = 0
+                                }
+                            }
+                        } else {
+                            handle.useAudioTrack = false
+                            nextWallDeadlineMs = SystemClock.elapsedRealtime() + chunkDurationMs(alignedLen)
+                        }
+                    } else {
+                        nextWallDeadlineMs += chunkDurationMs(alignedLen)
+                        val sleepMs = nextWallDeadlineMs - SystemClock.elapsedRealtime()
+                        if (sleepMs > 0L) {
+                            try {
+                                Thread.sleep(sleepMs)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                    }
+                    offset += alignedLen
+                }
+
+                // Drain AudioTrack tail so the last word is not clipped locally.
+                if (handle.useAudioTrack &&
+                    !handle.cancelled.get() &&
+                    !isShutDown &&
+                    speechGeneration.get() == generation &&
+                    !isMuted
+                ) {
+                    val activeTrack = handle.audioTrack
+                    if (activeTrack != null) {
+                        runCatching {
+                            if (activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+                                activeTrack.stop()
+                            }
+                        }
+                        val drainDeadlineMs = SystemClock.elapsedRealtime() + 800L
+                        while (!handle.cancelled.get() &&
+                            !isShutDown &&
+                            speechGeneration.get() == generation &&
+                            !isMuted &&
+                            SystemClock.elapsedRealtime() < drainDeadlineMs
+                        ) {
+                            val head = try {
+                                activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                            } catch (_: Exception) {
+                                break
+                            }
+                            if (head >= totalFrames) break
+                            try {
+                                Thread.sleep(15L)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                    }
+                }
+
+                // Wait briefly for TtsStreamAudioBus ring buffer to drain so ducking stays active until tail finishes.
+                val busDrainDeadlineMs = SystemClock.elapsedRealtime() + 650L
+                while (TtsStreamAudioBus.hasActiveConsumer() &&
+                    TtsStreamAudioBus.hasBufferedAudio() &&
+                    !handle.cancelled.get() &&
+                    !isShutDown &&
+                    speechGeneration.get() == generation &&
+                    !isMuted &&
+                    SystemClock.elapsedRealtime() < busDrainDeadlineMs
+                ) {
+                    try {
+                        Thread.sleep(15L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            } finally {
+                synchronized(handle.trackLock) {
+                    val activeTrack = handle.audioTrack
+                    handle.audioTrack = null
+                    handle.useAudioTrack = false
+                    if (activeTrack != null) {
+                        runCatching {
+                            if (activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+                                activeTrack.pause()
+                                activeTrack.flush()
+                            }
+                        }
+                        runCatching { activeTrack.release() }
+                    }
+                }
+                if (!handle.cancelled.get() &&
+                    !isShutDown &&
+                    speechGeneration.get() == generation &&
+                    !isMuted
+                ) {
+                    mainHandler.post {
+                        if (speechGeneration.get() == generation &&
+                            currentSpeakingMessage?.id == message.id
+                        ) {
+                            handleSpeechDone()
+                        }
+                    }
+                }
+            }
+        }, "BabaDirectTtsFeeder")
+        handle.feederThread = feeder
+        feeder.start()
+    }
+
+    private fun chunkDurationMs(byteCount: Int): Long {
+        val frames = byteCount / 4L
+        return ((frames * 1000L) / CaptureConfig.AUDIO_SAMPLE_RATE).coerceAtLeast(1L)
+    }
+
+    private fun speakViaSystemTts(message: ChatMessage, generation: Long) {
+        if (TtsStreamAudioBus.hasActiveConsumer()) {
+            speakViaSystemTtsDirectBus(message, generation)
+        } else {
+            speakViaSystemTtsDirect(message, generation)
+        }
+    }
+
+    private fun speakViaSystemTtsDirectBus(message: ChatMessage, generation: Long) {
+        val availableVoicesSnapshot = if (randomVoicePerChat) cachedSystemVoices else emptyList()
+        val speechText = "${message.author} says: ${message.text}"
+        val wavFile = File(
+            context.cacheDir,
+            "sys_tts_${generation}_${System.currentTimeMillis()}.wav"
+        )
+        val synthId = "$SYNTH_UTTERANCE_PREFIX${generation}_${message.id}"
+        val pending = PendingFileSynthesis(
+            latch = CountDownLatch(1),
+            file = wavFile,
+            generation = generation
+        )
+
+        val enqueueStatus: Int
+        synchronized(queueLock) {
+            if (isShutDown || speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id) {
+                return
+            }
+            if (!isSystemTtsInitialized && !systemTtsInitFailed && !isMuted) {
+                priorityQueue.offerFirst(message)
+                currentSpeakingMessage = null
+                hasEmittedSpeechStarted = false
+                return
+            }
+            if (!isSystemTtsInitialized || isMuted) {
+                enqueueStatus = -999
+            } else {
+                applySystemTtsVoiceAndLocaleLocked(availableVoicesSnapshot, message.text)
+                pendingSyntheses[synthId] = pending
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+                val synthRes = tts?.synthesizeToFile(speechText, params, wavFile, synthId) ?: TextToSpeech.ERROR
+                if (synthRes != TextToSpeech.SUCCESS) {
+                    pendingSyntheses.remove(synthId)
+                }
+                enqueueStatus = synthRes
+            }
+        }
+
+        if (enqueueStatus == -999) {
+            wavFile.delete()
+            if (systemTtsInitFailed && !isMuted && requeueAndRebindSystemTts(message, generation)) return
+            handleSpeechDone()
+            return
+        }
+
+        if (enqueueStatus != TextToSpeech.SUCCESS) {
+            wavFile.delete()
+            Log.w(TAG, "synthesizeToFile failed immediately; falling back to System TTS speak()")
+            speakViaSystemTtsDirect(message, generation)
+            return
+        }
+
+        try {
+            bgExecutor.execute {
+                val completed = try {
+                    pending.latch.await(SYSTEM_SYNTH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    false
+                }
+                pendingSyntheses.remove(synthId)
+
+                if (isShutDown || speechGeneration.get() != generation || isMuted) {
+                    wavFile.delete()
+                    return@execute
+                }
+
+                val decoded = if (completed && pending.succeeded && wavFile.exists() && wavFile.length() > 44L) {
+                    PcmAudioDecoder.decodeWavFileToStereo48kPcm(wavFile)
+                } else {
+                    null
+                }
+                wavFile.delete()
+
+                if (isShutDown || speechGeneration.get() != generation || isMuted) {
+                    return@execute
+                }
+
+                if (decoded != null) {
+                    val boundaries = AzureTtsClient.generateProportionalBoundaries(speechText, decoded.durationMs)
+                    mainHandler.post {
+                        playDirectPcmWithBoundaries(
+                            message = message,
+                            pcmBytes = decoded.pcmBytes,
+                            boundaries = boundaries,
+                            generation = generation
+                        )
+                    }
+                } else {
+                    Log.w(TAG, "System TTS file synthesis fallback (completed=$completed, ok=${pending.succeeded})")
+                    mainHandler.post {
+                        speakViaSystemTtsDirect(message, generation)
+                    }
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            pendingSyntheses.remove(synthId)
+            wavFile.delete()
+            Log.d(TAG, "Ignoring System TTS file synth after shutdown: ${e.message}")
+        }
+    }
+
+    private fun applySystemTtsVoiceAndLocaleLocked(availableVoicesSnapshot: List<Voice>, messageText: String) {
+        tts?.let { engine ->
+            val targetLocale = chooseSystemTtsLocale(
+                mode = systemLanguageMode,
+                utteranceText = messageText,
+                hasHiIn = hasHiIn,
+                hasEnIn = hasEnIn,
+                hasEnUs = hasEnUs
+            )
+            val chosenVoice = selectSystemTtsVoiceLocked(availableVoicesSnapshot, targetLocale)
+            var appliedVoice = false
+            if (chosenVoice != null) {
+                if (chosenVoice.name == lastAppliedTtsVoiceName) {
+                    appliedVoice = true
+                } else {
+                    val voiceRes = try {
+                        engine.setVoice(chosenVoice)
+                    } catch (_: Exception) {
+                        TextToSpeech.ERROR
+                    }
+                    if (voiceRes == TextToSpeech.SUCCESS) {
+                        lastAppliedTtsVoiceName = chosenVoice.name
+                        lastAppliedTtsLocale = null
+                        appliedVoice = true
+                    }
+                }
+            }
+
+            if (!appliedVoice && targetLocale != lastAppliedTtsLocale) {
+                val langRes = engine.setLanguage(targetLocale)
+                if (langRes != TextToSpeech.LANG_MISSING_DATA &&
+                    langRes != TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    lastAppliedTtsLocale = targetLocale
+                    lastAppliedTtsVoiceName = null
+                }
+            }
+        }
+    }
+
+    private fun speakViaSystemTtsDirect(message: ChatMessage, generation: Long) {
+        // Voices are cached in onInit; reading them per message is a large Binder call.
+        val availableVoicesSnapshot = if (randomVoicePerChat) cachedSystemVoices else emptyList()
 
         val result: Int
         synchronized(queueLock) {
             if (isShutDown || speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id) {
+                return
+            }
+            if (!isSystemTtsInitialized && !systemTtsInitFailed && !isMuted) {
+                // Engine still starting: put the message back; onInit drains the queue.
+                priorityQueue.offerFirst(message)
+                currentSpeakingMessage = null
+                hasEmittedSpeechStarted = false
                 return
             }
             if (!isSystemTtsInitialized || isMuted) {
@@ -940,43 +1587,7 @@ class BabaSpeechEngine(
                 currentWordBoundaries = buildSystemSpeechBoundaries(speechText)
                 lastHighlightedIndex = -1
 
-                tts?.let { engine ->
-                    val targetLocale = chooseSystemTtsLocale(
-                        mode = systemLanguageMode,
-                        utteranceText = message.text,
-                        hasHiIn = hasHiIn,
-                        hasEnIn = hasEnIn,
-                        hasEnUs = hasEnUs
-                    )
-                    val chosenVoice = selectSystemTtsVoiceLocked(availableVoicesSnapshot, targetLocale)
-                    var appliedVoice = false
-                    if (chosenVoice != null) {
-                        if (chosenVoice.name == lastAppliedTtsVoiceName) {
-                            appliedVoice = true
-                        } else {
-                            val voiceRes = try {
-                                engine.setVoice(chosenVoice)
-                            } catch (_: Exception) {
-                                TextToSpeech.ERROR
-                            }
-                            if (voiceRes == TextToSpeech.SUCCESS) {
-                                lastAppliedTtsVoiceName = chosenVoice.name
-                                lastAppliedTtsLocale = null
-                                appliedVoice = true
-                            }
-                        }
-                    }
-
-                    if (!appliedVoice && targetLocale != lastAppliedTtsLocale) {
-                        val langRes = engine.setLanguage(targetLocale)
-                        if (langRes != TextToSpeech.LANG_MISSING_DATA &&
-                            langRes != TextToSpeech.LANG_NOT_SUPPORTED
-                        ) {
-                            lastAppliedTtsLocale = targetLocale
-                            lastAppliedTtsVoiceName = null
-                        }
-                    }
-                }
+                applySystemTtsVoiceAndLocaleLocked(availableVoicesSnapshot, message.text)
 
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
@@ -992,14 +1603,67 @@ class BabaSpeechEngine(
         }
 
         if (result == -999) {
+            // Engine failed to start (or a rebind failed): keep retrying, at most every 30 s,
+            // instead of leaving System TTS silent for the rest of the session.
+            if (systemTtsInitFailed && !isMuted && requeueAndRebindSystemTts(message, generation)) return
             handleSpeechDone()
             return
         }
 
         if (result != TextToSpeech.SUCCESS) {
             Log.e(TAG, "Failed to speak via System TTS")
+            // The engine process may have died (Android kills it under memory pressure, and
+            // TextToSpeech never reconnects). Rebind and retry this message instead of
+            // silencing every message after it.
+            if (requeueAndRebindSystemTts(message, generation)) return
             handleSpeechDone()
+            return
         }
+
+        // If the engine dies mid-utterance, onDone never arrives and the queue would stall
+        // forever. Move on once the utterance is well past its expected length.
+        val estimateMs = currentWordBoundaries.lastOrNull()?.let { it.offsetMs + it.durationMs } ?: 1_000L
+        mainHandler.postDelayed({
+            val stuck = synchronized(queueLock) {
+                speechGeneration.get() == generation && currentSpeakingMessage?.id == message.id
+            }
+            if (stuck) {
+                Log.w(TAG, "System TTS gave no completion for ${message.id}; moving on")
+                // A slow (not dead) engine must not keep talking over the next message.
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
+                handleSpeechDone()
+            }
+        }, estimateMs * 3 + SYSTEM_TTS_WATCHDOG_GRACE_MS)
+    }
+
+    private fun requeueAndRebindSystemTts(message: ChatMessage, generation: Long): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(queueLock) {
+            if (isShutDown || now - lastSystemTtsRebindMs < SYSTEM_TTS_REBIND_MIN_INTERVAL_MS) return false
+            if (speechGeneration.get() != generation || currentSpeakingMessage?.id != message.id) return false
+            lastSystemTtsRebindMs = now
+            priorityQueue.offerFirst(message)
+            currentSpeakingMessage = null
+            hasEmittedSpeechStarted = false
+            // Until onInit runs again, new messages wait instead of being dropped.
+            isSystemTtsInitialized = false
+            systemTtsInitFailed = false
+            lastAppliedTtsVoiceName = null
+        }
+        Log.w(TAG, "Rebinding System TTS engine")
+        mainHandler.post {
+            if (isShutDown) return@post
+            val old = tts
+            tts = TextToSpeech(context.applicationContext, this)
+            try {
+                old?.shutdown()
+            } catch (_: Exception) {
+            }
+        }
+        return true
     }
 
     private fun isLocaleSupported(engine: TextToSpeech, locale: Locale): Boolean {
@@ -1030,5 +1694,11 @@ class BabaSpeechEngine(
         }
         tts = null
         bgExecutor.shutdownNow()
+        for (pending in pendingPreparedPlayers.toList()) {
+            if (pendingPreparedPlayers.remove(pending)) {
+                runCatching { pending.first.release() }
+                pending.second.delete()
+            }
+        }
     }
 }

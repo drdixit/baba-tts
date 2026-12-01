@@ -1,0 +1,1087 @@
+package com.babatts.overlay.capture
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import com.babatts.overlay.R
+import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
+import com.babatts.overlay.capture.youtube.YouTubeLiveApi
+import com.babatts.overlay.service.FloatingOverlayService
+import com.babatts.overlay.ui.MainActivity
+import java.util.concurrent.Executors
+import com.pedro.common.ConnectChecker
+import com.pedro.encoder.input.sources.MediaProjectionHandler
+import com.pedro.encoder.input.sources.audio.AudioSource
+import com.pedro.encoder.input.sources.audio.InternalAudioSource
+import com.pedro.encoder.input.sources.audio.MixAudioSource
+import com.pedro.encoder.input.sources.video.ScreenSource
+import com.pedro.encoder.input.gl.render.filters.CropFilterRender
+import android.hardware.display.DisplayManager
+import android.view.Display
+import com.pedro.library.base.recording.RecordController
+import com.pedro.library.generic.GenericStream
+import com.pedro.library.util.BitrateAdapter
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Isolated foreground service for screen capture + internal audio (and optional mic)
+ * supporting local MediaStore MP4 recording, YouTube RTMPS streaming, or both simultaneously.
+ */
+class ScreenCaptureService : Service() {
+
+    companion object {
+        private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 60L * 1000L
+
+        private const val TAG = "ScreenCaptureService"
+        const val CHANNEL_ID = "baba_capture_channel"
+        const val NOTIFICATION_ID = 2002
+        private const val OVERLAY_CHECK_INTERVAL_MS = 2_000L
+
+        const val ACTION_START = "com.babatts.overlay.capture.START"
+        const val ACTION_STOP = "com.babatts.overlay.capture.STOP"
+        const val ACTION_STATUS_CHANGED = "com.babatts.overlay.capture.STATUS_CHANGED"
+
+        const val EXTRA_RESULT_CODE = "extra_result_code"
+        const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_MIC_ENABLED = "extra_mic_enabled"
+        const val EXTRA_STREAM_URL = "extra_stream_url"
+        const val EXTRA_FRAME_FIT = "extra_frame_fit"
+        const val EXTRA_ORIENTATION = "extra_orientation"
+        const val EXTRA_QUALITY = "extra_quality"
+        const val EXTRA_BITRATE = "extra_bitrate"
+        const val EXTRA_DUCKING_ENABLED = "extra_ducking_enabled"
+        const val EXTRA_YOUTUBE_BROADCAST_ID = "extra_youtube_broadcast_id"
+
+        private val _statusFlow = MutableStateFlow(CaptureStatus())
+        val statusFlow: StateFlow<CaptureStatus> = _statusFlow.asStateFlow()
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        /** Incremented on every status emission so the UI can tell a stale snapshot from a new one. */
+        @Volatile
+        var statusSeq: Long = 0L
+            private set
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var mediaProjection: MediaProjection? = null
+    @Volatile
+    private var genericStream: GenericStream? = null
+    private var mediaStoreTarget: MediaStoreVideoTarget? = null
+    private var activeMode: CaptureMode = CaptureMode.RECORD
+    private var activeStreamUrl: String = ""
+    private var activeMicEnabled: Boolean = false
+    private var activeVideoBitrateBps: Int = CaptureConfig.VIDEO_BITRATE_BPS
+    private var activeAdaptiveBitrate: Boolean = true
+    private var activeFallbackNotice: String? = null
+    private var activeCaptureWarning: String? = null
+    private var isOverlayOffWarningActive: Boolean = false
+    private var activeFrameWidth: Int = 0
+    private var activeFrameHeight: Int = 0
+    private var lastCropDisplayWidth: Int = 0
+    private var lastCropDisplayHeight: Int = 0
+    private var fillCropFilter: CropFilterRender? = null
+    private var displayListenerRegistered: Boolean = false
+    private var activeYoutubeBroadcastId: String? = null
+    /** True once YouTube accepted the RTMP connection for the active broadcast. */
+    private var activeBroadcastWentLive: Boolean = false
+    /** Stop-time YouTube calls still running; the service stays alive until they finish. */
+    private val pendingBroadcastCleanups = java.util.concurrent.atomic.AtomicInteger(0)
+    private var reconnectAttempt: Int = 0
+    @Volatile
+    private var isStopping: Boolean = false
+    private var projectionCallbackRegistered: Boolean = false
+    /** True while RootEncoder has a backoff reconnect scheduled; dedupes repeated failure callbacks. */
+    private var reconnectPending: Boolean = false
+    /** Incremented per capture session so late callbacks from a torn-down stream are ignored. */
+    @Volatile
+    private var sessionGeneration: Int = 0
+    private val stopTransitionExecutor = Executors.newSingleThreadExecutor()
+    private val youTubeLiveApi by lazy { YouTubeLiveApi() }
+
+    private val bitrateAdapter = BitrateAdapter { adaptedBitrate ->
+        if (isStopping) return@BitrateAdapter
+        try {
+            genericStream?.setVideoBitrateOnFly(adaptedBitrate)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to apply adapted bitrate", e)
+        }
+    }
+
+    /** Session-scoped [ConnectChecker] that drops callbacks from previous sessions. */
+    private inner class SessionConnectChecker(private val generation: Int) : ConnectChecker {
+        private fun current() = generation == sessionGeneration
+        override fun onConnectionStarted(url: String) { if (current()) handleConnectionStarted(generation) }
+        override fun onConnectionSuccess() { if (current()) handleConnectionSuccess(generation) }
+        override fun onConnectionFailed(reason: String) { if (current()) handleConnectionFailed(generation, reason) }
+        override fun onNewBitrate(bitrate: Long) { if (current()) handleNewBitrate(generation, bitrate) }
+        override fun onDisconnect() { Log.i(TAG, "Stream disconnected") }
+        override fun onAuthError() { if (current()) handleAuthError(generation) }
+        override fun onAuthSuccess() { Log.i(TAG, "Stream authentication succeeded") }
+    }
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            Log.i(TAG, "MediaProjection stopped by system")
+            mainHandler.post {
+                stopCaptureInternal(errorMessage = null)
+            }
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY && !isStopping && fillCropFilter != null) {
+                updateFillCropArea()
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopCaptureInternal(errorMessage = null)
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    emitStatus(
+                        CaptureStatus(
+                            state = CaptureState.ERROR,
+                            message = "Screen capture with internal audio requires Android 10+"
+                        )
+                    )
+                    // Satisfy the startForegroundService() contract before stopping (API 26-28).
+                    try {
+                        startForeground(NOTIFICATION_ID, buildNotification("Unsupported on this Android version"))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "startForeground failed on unsupported API", e)
+                    }
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                handleStartIntent(intent)
+                return START_NOT_STICKY
+            }
+            else -> {
+                if (!isRunning) stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun handleStartIntent(intent: Intent) {
+        val requestedMic = intent.getBooleanExtra(EXTRA_MIC_ENABLED, false)
+        val micGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val useMic = requestedMic && micGranted
+        val mode = CaptureMode.fromPref(intent.getStringExtra(EXTRA_MODE))
+        val streamUrl = intent.getStringExtra(EXTRA_STREAM_URL).orEmpty()
+        val frameFit = FrameFit.fromPref(intent.getStringExtra(EXTRA_FRAME_FIT))
+        val requestedOrientation = CaptureOrientation.fromPref(intent.getStringExtra(EXTRA_ORIENTATION))
+        val requestedQuality = CaptureQuality.fromPref(intent.getStringExtra(EXTRA_QUALITY))
+        val requestedBitrate = CaptureBitrate.fromPref(intent.getStringExtra(EXTRA_BITRATE))
+        val duckingEnabled = intent.getBooleanExtra(EXTRA_DUCKING_ENABLED, true)
+        TtsStreamAudioBus.setStreamVolumePercent(ScreenCaptureManager.loadStreamTtsVolume(applicationContext))
+        val youtubeBroadcastId = intent.getStringExtra(EXTRA_YOUTUBE_BROADCAST_ID)?.takeIf { it.isNotBlank() }
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val resultData = IntentCompat.getParcelableExtra(
+            intent,
+            EXTRA_RESULT_DATA,
+            Intent::class.java
+        )
+
+        if (isRunning && genericStream != null) {
+            // A session is already active (e.g. a duplicate start intent); keep it running.
+            Log.w(TAG, "Ignoring ACTION_START while a capture session is active")
+            return
+        }
+        // Tear down any leftover session first: cleanupResources() leaves the foreground state,
+        // and on Android 14+ getMediaProjection() below needs it.
+        if (genericStream != null || mediaProjection != null) {
+            mainHandler.removeCallbacksAndMessages(null)
+            cleanupResources(stopService = false)
+        }
+        // The service may still be alive finishing a previous broadcast transition with
+        // isStopping=true; clear it so early failures below can stop this session cleanly.
+        isStopping = false
+        // Record the prepared broadcast before early consent/permission checks so failAndStop()
+        // deletes the never-live broadcast instead of orphaning it on YouTube.
+        activeYoutubeBroadcastId = youtubeBroadcastId
+        activeBroadcastWentLive = false
+
+        // Android 14+ requires calling startForeground with matching types BEFORE getMediaProjection.
+        // The mediaProjection FGS type itself requires valid consent, so a failure here must not crash.
+        try {
+            startForegroundWithState(
+                statusText = "Starting capture…",
+                micEnabled = useMic,
+                micGranted = micGranted
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to enter foreground for screen capture", e)
+            val orphanBroadcastId = activeYoutubeBroadcastId
+            activeYoutubeBroadcastId = null
+            activeBroadcastWentLive = false
+            emitStatus(CaptureStatus(state = CaptureState.ERROR, message = "Unable to start screen capture"))
+            if (!orphanBroadcastId.isNullOrBlank()) {
+                finishBroadcastAsync(orphanBroadcastId, wentLive = false)
+            }
+            stopSelfIfIdle()
+            return
+        }
+
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
+            failAndStop("Screen capture permission was not granted")
+            return
+        }
+        if (mode.includesStream && streamUrl.isBlank()) {
+            failAndStop("YouTube stream URL is missing")
+            return
+        }
+        if (!micGranted) {
+            failAndStop(getString(R.string.capture_error_audio_permission))
+            return
+        }
+
+        val generation = ++sessionGeneration
+        isStopping = false
+        reconnectPending = false
+        isRunning = true
+        activeMode = mode
+        activeStreamUrl = streamUrl
+        activeMicEnabled = useMic
+        activeCaptureWarning = null
+        isOverlayOffWarningActive = !FloatingOverlayService.isRunning
+        reconnectAttempt = 0
+        acquireWakeLock()
+        scheduleOverlayCheck(generation)
+
+        updateRunningState(
+            state = CaptureState.PREPARING,
+            statusText = if (mode.includesStream) "Connecting to YouTube…" else "Preparing recorder…",
+            attempt = 0
+        )
+
+        try {
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = projectionManager.getMediaProjection(resultCode, resultData)
+            if (projection == null) {
+                failAndStop("Unable to acquire MediaProjection")
+                return
+            }
+            mediaProjection = projection
+            projection.registerCallback(projectionCallback, mainHandler)
+            projectionCallbackRegistered = true
+
+            val avcCaps = findPrimaryAvcSurfaceCapabilities()
+            val bitrateRange = try {
+                avcCaps?.bitrateRange
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to query H.264 bitrate range", e)
+                null
+            }
+            var activeQuality = CaptureConfig.resolveSupportedQuality(requestedQuality) { q ->
+                isQualitySupportedByCaps(avcCaps, q, requestedOrientation)
+            }
+            val requestedTargetBps = requestedBitrate.effectiveBps(requestedQuality)
+            var videoConfig = CaptureConfig.videoConfigForOrientation(
+                requestedOrientation,
+                activeQuality,
+                requestedBitrate
+            ).let { cfg ->
+                cfg.copy(
+                    bitrateBps = CaptureConfig.clampBitrateToRange(
+                        cfg.bitrateBps,
+                        bitrateRange?.lower,
+                        bitrateRange?.upper
+                    )
+                )
+            }
+            activeAdaptiveBitrate = videoConfig.adaptiveBitrate && mode.includesStream
+
+            val screenSource = ScreenSource(applicationContext, projection)
+            val audioSource: AudioSource = DuckingAudioSource(
+                context = applicationContext,
+                mediaProjection = projection,
+                micEnabled = useMic,
+                duckingEnabled = duckingEnabled,
+                onCaptureIssue = { issue ->
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping) return@post
+                        handleDuckingCaptureIssue(issue)
+                    }
+                },
+                onFatalError = { reason ->
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping) return@post
+                        failAndStop(reason)
+                    }
+                }
+            )
+
+            val stream = GenericStream(
+                applicationContext,
+                SessionConnectChecker(generation),
+                screenSource,
+                audioSource
+            )
+            genericStream = stream
+
+            val preparedVideo = CaptureConfig.prepareVideoWithFallback(
+                orientation = requestedOrientation,
+                initialQuality = activeQuality,
+                requestedBitrate = requestedBitrate,
+                minSupportedBps = bitrateRange?.lower,
+                maxSupportedBps = bitrateRange?.upper
+            ) { candidateConfig ->
+                stream.getGlInterface().setForceRender(true, candidateConfig.forceRenderFps)
+                tryPrepareVideo(stream, candidateConfig)
+            }
+            val videoPrepared = preparedVideo != null
+            if (preparedVideo != null) {
+                activeQuality = preparedVideo.quality
+                videoConfig = preparedVideo.config
+            }
+
+            val fallbackNotice = if (videoPrepared) {
+                CaptureConfig.formatFallbackNotice(
+                    requested = requestedQuality,
+                    actual = activeQuality,
+                    requestedBitrateBps = requestedTargetBps,
+                    actualBitrateBps = videoConfig.bitrateBps
+                )
+            } else {
+                null
+            }
+            activeFallbackNotice = fallbackNotice
+            activeVideoBitrateBps = videoConfig.bitrateBps
+            if (videoPrepared && fallbackNotice != null) {
+                updateRunningState(
+                    state = CaptureState.PREPARING,
+                    statusText = fallbackNotice,
+                    attempt = 0
+                )
+            }
+
+            var audioPrepared = tryPrepareAudio(stream, useMic)
+            if (!audioPrepared) {
+                Log.w(TAG, "DuckingAudioSource failed to initialize; falling back to unmonitored standard audio source")
+                try {
+                    stream.changeAudioSource(createStandardAudioSource(projection, useMic))
+                    audioPrepared = tryPrepareAudio(stream, useMic)
+                    if (audioPrepared) {
+                        activeCaptureWarning = getString(R.string.capture_warning_unverified_tts)
+                        val current = _statusFlow.value
+                        updateRunningState(
+                            state = if (current.state.isActive) current.state else CaptureState.PREPARING,
+                            statusText = current.message,
+                            attempt = current.reconnectAttempt
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Fallback audio source initialization failed", e)
+                    audioPrepared = false
+                }
+            }
+            if (!videoPrepared || !audioPrepared) {
+                failAndStop("Failed to initialize video/audio encoders")
+                return
+            }
+
+            if (frameFit == FrameFit.FILL) {
+                applyFillCrop(stream, videoConfig.width, videoConfig.height)
+            }
+
+            if (activeAdaptiveBitrate && mode.includesStream) {
+                bitrateAdapter.reset()
+                bitrateAdapter.setMaxBitrate(activeVideoBitrateBps)
+            }
+
+            val recordingReadyText = withFallbackNotice(
+                "Recording (${videoConfig.width}x${videoConfig.height})",
+                fallbackNotice
+            )
+            val bothConnectingText = withFallbackNotice(
+                "Recording • Connecting to YouTube…",
+                fallbackNotice
+            )
+
+            if (mode.includesRecording) {
+                val target = MediaStoreVideoTarget(contentResolver)
+                mediaStoreTarget = target
+                stream.setRecordController(target)
+                stream.startRecord("mediastore", listener = object : RecordController.Listener {
+                    override fun onStatusChange(status: RecordController.Status) {
+                        if (status != RecordController.Status.RECORDING || isStopping) return
+                        mainHandler.post {
+                            if (generation != sessionGeneration || isStopping) return@post
+                            if (activeMode == CaptureMode.RECORD) {
+                                updateRunningState(
+                                    CaptureState.RECORDING,
+                                    recordingReadyText
+                                )
+                            } else if (activeMode == CaptureMode.BOTH &&
+                                _statusFlow.value.state == CaptureState.PREPARING
+                            ) {
+                                updateRunningState(
+                                    CaptureState.PREPARING,
+                                    bothConnectingText
+                                )
+                            }
+                        }
+                    }
+
+                    override fun onError(e: Exception?) {
+                        Log.e(TAG, "Recording write error", e)
+                        target.markFailed()
+                        mainHandler.post {
+                            if (generation != sessionGeneration || isStopping) return@post
+                            failAndStop("Recording failed: ${e?.message ?: "write error"}")
+                        }
+                    }
+                })
+                if (mode == CaptureMode.RECORD) {
+                    updateRunningState(
+                        CaptureState.RECORDING,
+                        recordingReadyText
+                    )
+                }
+            }
+
+            if (mode.includesStream) {
+                stream.getStreamClient().setReTries(CaptureConfig.MAX_RECONNECT_ATTEMPTS)
+                stream.startStream(streamUrl)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error starting screen capture", t)
+            failAndStop(t.message ?: "Unable to start screen capture")
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun createStandardAudioSource(projection: MediaProjection, useMic: Boolean): AudioSource {
+        return if (useMic) {
+            MixAudioSource(projection).apply {
+                microphoneVolume = 2.0f
+            }
+        } else {
+            InternalAudioSource(projection)
+        }
+    }
+
+    private fun tryPrepareVideo(stream: GenericStream, videoConfig: VideoSessionConfig): Boolean {
+        return try {
+            stream.prepareVideo(
+                width = videoConfig.width,
+                height = videoConfig.height,
+                bitrate = videoConfig.bitrateBps,
+                fps = videoConfig.fps,
+                iFrameInterval = videoConfig.iFrameIntervalSec,
+                rotation = 0
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "prepareVideo threw for ${videoConfig.width}x${videoConfig.height}@${videoConfig.fps}", e)
+            false
+        }
+    }
+
+    private fun tryPrepareAudio(stream: GenericStream, useMic: Boolean): Boolean {
+        return try {
+            stream.prepareAudio(
+                sampleRate = CaptureConfig.AUDIO_SAMPLE_RATE,
+                isStereo = CaptureConfig.AUDIO_IS_STEREO,
+                bitrate = CaptureConfig.AUDIO_BITRATE_BPS,
+                echoCanceler = useMic,
+                noiseSuppressor = useMic
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "prepareAudio threw", e)
+            false
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun findPrimaryAvcSurfaceCapabilities(): android.media.MediaCodecInfo.VideoCapabilities? {
+        return try {
+            // Mirror RootEncoder's choice: the first H.264 encoder with Surface input, hardware
+            // encoders before software ones. Checking any encoder would let a software codec's
+            // wider limits approve a preset the hardware encoder then rejects.
+            val avcSurfaceEncoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+                info.isEncoder &&
+                    info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+                    try {
+                        info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).colorFormats
+                            .contains(android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    } catch (_: Exception) {
+                        false
+                    }
+            }
+            val chosen = avcSurfaceEncoders.firstOrNull { it.isHardwareAccelerated }
+                ?: avcSurfaceEncoders.firstOrNull()
+                ?: return null
+            chosen.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to query H.264 encoder capabilities", e)
+            null
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun isQualitySupportedByCaps(
+        videoCaps: android.media.MediaCodecInfo.VideoCapabilities?,
+        quality: CaptureQuality,
+        orientation: CaptureOrientation
+    ): Boolean {
+        val caps = videoCaps ?: return true
+        val cfg = CaptureConfig.videoConfigForOrientation(orientation, quality)
+        return try {
+            // Many hardware AVC encoders advertise VideoCapabilities only in landscape (e.g.
+            // 1920x1080) even when they encode portrait 1080x1920 cleanly; let prepareVideo()
+            // verify the portrait surface size instead of prematurely downgrading to 720p.
+            caps.areSizeAndRateSupported(cfg.width, cfg.height, cfg.fps.toDouble()) ||
+                (cfg.height > cfg.width && caps.areSizeAndRateSupported(cfg.height, cfg.width, cfg.fps.toDouble()))
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to query H.264 size/rate support", e)
+            true
+        }
+    }
+
+    private fun withFallbackNotice(statusText: String, fallbackNotice: String?): String {
+        return if (fallbackNotice != null) "$fallbackNotice • $statusText" else statusText
+    }
+
+    /**
+     * Android adds the black bars itself when it scales the screen into the capture surface, so
+     * RootEncoder's aspect-ratio setting cannot remove them. Instead crop the centered frame-aspect
+     * region of the barred picture and let the crop filter scale it up to the full frame, updating
+     * dynamically on display rotation so cross-orientation starts don't lock a 4x crop.
+     */
+    private fun applyFillCrop(stream: GenericStream, frameWidth: Int, frameHeight: Int) {
+        try {
+            val displayManager = getSystemService(DisplayManager::class.java) ?: return
+            activeFrameWidth = frameWidth
+            activeFrameHeight = frameHeight
+            lastCropDisplayWidth = 0
+            lastCropDisplayHeight = 0
+            val crop = CropFilterRender()
+            stream.getGlInterface().addFilter(crop)
+            fillCropFilter = crop
+            updateFillCropArea()
+            if (!displayListenerRegistered) {
+                displayManager.registerDisplayListener(displayListener, mainHandler)
+                displayListenerRegistered = true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to apply fill crop; keeping black bars", e)
+        }
+    }
+
+    private fun updateFillCropArea() {
+        val crop = fillCropFilter ?: return
+        if (activeFrameWidth <= 0 || activeFrameHeight <= 0) return
+        val display = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?: return
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        display.getRealSize(size)
+        if (size.x == lastCropDisplayWidth && size.y == lastCropDisplayHeight) return
+        lastCropDisplayWidth = size.x
+        lastCropDisplayHeight = size.y
+        val area = CaptureConfig.fillCropAreaForSession(size.x, size.y, activeFrameWidth, activeFrameHeight)
+        if (area != null) {
+            crop.setCropArea(area.xPercent, area.yPercent, area.widthPercent, area.heightPercent)
+        } else {
+            crop.setCropArea(0f, 0f, 100f, 100f)
+        }
+    }
+
+    private fun handleConnectionStarted(generation: Int) {
+        mainHandler.post {
+            if (generation != sessionGeneration || isStopping) return@post
+            reconnectPending = false
+            val text = if (reconnectAttempt > 0) {
+                "Reconnecting ($reconnectAttempt/${CaptureConfig.MAX_RECONNECT_ATTEMPTS})…"
+            } else if (activeMode == CaptureMode.BOTH) {
+                withFallbackNotice("Recording • Connecting to YouTube…", activeFallbackNotice)
+            } else {
+                withFallbackNotice("Connecting to YouTube…", activeFallbackNotice)
+            }
+            val state = if (reconnectAttempt > 0) CaptureState.RECONNECTING else CaptureState.PREPARING
+            updateRunningState(state, text, reconnectAttempt)
+        }
+    }
+
+    private fun handleConnectionSuccess(generation: Int) {
+        mainHandler.post {
+            if (generation != sessionGeneration || isStopping) return@post
+            activeBroadcastWentLive = true
+            reconnectPending = false
+            reconnectAttempt = 0
+            genericStream?.getStreamClient()?.setReTries(CaptureConfig.MAX_RECONNECT_ATTEMPTS)
+            if (activeAdaptiveBitrate && activeMode.includesStream) {
+                bitrateAdapter.reset()
+                bitrateAdapter.setMaxBitrate(activeVideoBitrateBps)
+                try {
+                    genericStream?.setVideoBitrateOnFly(activeVideoBitrateBps)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to restore target bitrate on reconnect", e)
+                }
+            }
+            val label = withFallbackNotice(
+                if (activeMode == CaptureMode.BOTH) "LIVE • Recording" else "LIVE on YouTube",
+                activeFallbackNotice
+            )
+            updateRunningState(CaptureState.LIVE, label, 0)
+        }
+    }
+
+    private fun handleNewBitrate(generation: Int, bitrate: Long) {
+        // BitrateAdapter is not thread-safe; keep all access on the main thread.
+        mainHandler.post {
+            if (generation != sessionGeneration || isStopping || !activeAdaptiveBitrate || !activeMode.includesStream) {
+                return@post
+            }
+            val hasCongestion = try {
+                genericStream?.getStreamClient()?.hasCongestion() == true
+            } catch (_: Exception) {
+                false
+            }
+            bitrateAdapter.adaptBitrate(bitrate, hasCongestion)
+        }
+    }
+
+    private fun handleConnectionFailed(generation: Int, reason: String) {
+        Log.w(TAG, "Stream connection failed: $reason")
+        mainHandler.post {
+            if (generation != sessionGeneration || isStopping || !activeMode.includesStream) return@post
+            // RootEncoder can report one drop more than once; only schedule a single retry.
+            if (reconnectPending) return@post
+            val nextAttempt = reconnectAttempt + 1
+            val delayMs = CaptureConfig.reconnectDelayMs(nextAttempt)
+            val stream = genericStream
+            if (delayMs != null && stream != null && stream.getStreamClient().reTry(delayMs, reason)) {
+                reconnectPending = true
+                reconnectAttempt = nextAttempt
+                val delaySec = delayMs / 1000L
+                updateRunningState(
+                    state = CaptureState.RECONNECTING,
+                    statusText = "Reconnecting ($nextAttempt/${CaptureConfig.MAX_RECONNECT_ATTEMPTS}) in ${delaySec}s…",
+                    attempt = nextAttempt
+                )
+            } else if (reconnectAttempt == 0) {
+                failAndStop("Stream failed: $reason")
+            } else {
+                failAndStop("Stream failed after $reconnectAttempt attempts: $reason")
+            }
+        }
+    }
+
+    private fun handleAuthError(generation: Int) {
+        Log.e(TAG, "Stream authentication error")
+        mainHandler.post {
+            if (generation == sessionGeneration && !isStopping) {
+                failAndStop("YouTube stream key rejected")
+            }
+        }
+    }
+
+    private fun handleDuckingCaptureIssue(issue: TtsCaptureIssue) {
+        when (issue) {
+            TtsCaptureIssue.TTS_IN_GAME_FEED -> {
+                Log.w(TAG, "TTS audio landed in game feed (UID mismatch); ducking disabled for this session")
+            }
+            TtsCaptureIssue.TTS_NOT_CAPTURED, TtsCaptureIssue.TTS_UNVERIFIED -> {
+                val warning = getString(
+                    if (issue == TtsCaptureIssue.TTS_UNVERIFIED) {
+                        R.string.capture_warning_tts_unverified
+                    } else {
+                        R.string.capture_warning_tts_not_captured
+                    }
+                )
+                Log.w(TAG, warning)
+                activeCaptureWarning = warning
+                val current = _statusFlow.value
+                val stateToEmit = if (current.state.isActive) {
+                    current.state
+                } else if (activeMode.includesStream) {
+                    CaptureState.PREPARING
+                } else {
+                    CaptureState.RECORDING
+                }
+                val statusText = current.message.takeIf { current.state.isActive } ?: "Capture active"
+                updateRunningState(stateToEmit, statusText, current.reconnectAttempt)
+            }
+        }
+    }
+
+    private fun scheduleOverlayCheck(generation: Int) {
+        mainHandler.postDelayed(object : Runnable {
+            override fun run() {
+                if (generation != sessionGeneration || isStopping || !isRunning) return
+                syncOverlayOffWarning()
+                mainHandler.postDelayed(this, OVERLAY_CHECK_INTERVAL_MS)
+            }
+        }, OVERLAY_CHECK_INTERVAL_MS)
+    }
+
+    private fun syncOverlayOffWarning() {
+        val overlayOff = !FloatingOverlayService.isRunning
+        if (overlayOff == isOverlayOffWarningActive) return
+        isOverlayOffWarningActive = overlayOff
+        val current = _statusFlow.value
+        if (current.state.isActive) {
+            updateRunningState(current.state, current.message, current.reconnectAttempt)
+        }
+    }
+
+    private fun effectiveWarningMessage(): String? {
+        return if (isOverlayOffWarningActive) {
+            getString(R.string.capture_warning_overlay_off_active)
+        } else {
+            activeCaptureWarning
+        }
+    }
+
+    private fun updateRunningState(
+        state: CaptureState,
+        statusText: String,
+        attempt: Int = reconnectAttempt
+    ) {
+        if (isStopping) return
+        val warning = effectiveWarningMessage()
+        emitStatus(
+            CaptureStatus(
+                state = state,
+                mode = activeMode,
+                message = statusText,
+                reconnectAttempt = attempt,
+                warningMessage = warning
+            )
+        )
+        val notificationText = if (warning != null) "$warning • $statusText" else statusText
+        updateNotification(notificationText)
+    }
+
+    private fun failAndStop(reason: String) {
+        stopCaptureInternal(errorMessage = reason)
+    }
+
+    private fun stopCaptureInternal(errorMessage: String?) {
+        if (isStopping) return
+        isStopping = true
+        sessionGeneration++
+        reconnectPending = false
+        mainHandler.removeCallbacksAndMessages(null)
+
+        val broadcastIdToComplete = activeYoutubeBroadcastId
+        val broadcastWentLive = activeBroadcastWentLive
+        activeYoutubeBroadcastId = null
+        activeBroadcastWentLive = false
+        activeFallbackNotice = null
+        activeCaptureWarning = null
+        isOverlayOffWarningActive = false
+
+        // Don't stop the service here: a broadcast cleanup (this one or an earlier session's)
+        // may still be running. stopSelfIfIdle() below stops it once everything is done.
+        val savedName = cleanupResources(stopService = false)
+        isRunning = false
+
+        val finalStatus = if (!errorMessage.isNullOrBlank()) {
+            CaptureStatus(
+                state = CaptureState.ERROR,
+                mode = null,
+                message = if (savedName != null) {
+                    "$errorMessage • Saved $savedName"
+                } else {
+                    errorMessage
+                },
+                savedFileName = savedName
+            )
+        } else {
+            CaptureStatus(
+                state = CaptureState.IDLE,
+                mode = null,
+                message = if (savedName != null) {
+                    "Saved to Movies/BabaTTS/$savedName"
+                } else {
+                    "Ready to record or stream"
+                },
+                savedFileName = savedName
+            )
+        }
+        emitStatus(finalStatus)
+
+        if (!broadcastIdToComplete.isNullOrBlank()) {
+            finishBroadcastAsync(broadcastIdToComplete, broadcastWentLive)
+        }
+        stopSelfIfIdle()
+    }
+
+    /**
+     * Ends the broadcast on YouTube: "complete" if it went live, otherwise delete it (YouTube
+     * rejects completing a broadcast that never left the ready state). Best-effort; the service
+     * stops itself only once every pending cleanup has finished and no new session is running.
+     */
+    private fun finishBroadcastAsync(broadcastId: String, wentLive: Boolean) {
+        pendingBroadcastCleanups.incrementAndGet()
+        try {
+            stopTransitionExecutor.execute {
+                try {
+                    val token = YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext)
+                    if (!token.isNullOrBlank()) {
+                        youTubeLiveApi.executeWithAuthRetry(
+                            initialToken = token,
+                            refreshTokenSilently = { failed ->
+                                YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                            }
+                        ) { t ->
+                            if (wentLive) {
+                                youTubeLiveApi.transitionBroadcast(t, broadcastId, "complete")
+                            } else {
+                                youTubeLiveApi.deleteBroadcast(t, broadcastId)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Best-effort only; enableAutoStop=true is the backstop on YouTube.
+                    Log.w(TAG, "Best-effort broadcast cleanup failed", e)
+                } finally {
+                    pendingBroadcastCleanups.decrementAndGet()
+                    mainHandler.post { stopSelfIfIdle() }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to schedule broadcast cleanup", e)
+            pendingBroadcastCleanups.decrementAndGet()
+            stopSelfIfIdle()
+        }
+    }
+
+    private fun stopSelfIfIdle() {
+        if (!isRunning && pendingBroadcastCleanups.get() == 0) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun cleanupResources(stopService: Boolean): String? {
+        if (displayListenerRegistered) {
+            try {
+                getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
+            } catch (_: Exception) {
+            }
+            displayListenerRegistered = false
+        }
+        fillCropFilter = null
+        activeFrameWidth = 0
+        activeFrameHeight = 0
+        lastCropDisplayWidth = 0
+        lastCropDisplayHeight = 0
+
+        var savedName: String? = null
+        val stream = genericStream
+        genericStream = null
+        if (stream != null) {
+            try {
+                if (stream.isRecording) {
+                    stream.stopRecord()
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaStoreTarget?.isRunning() == true) {
+                    // Stopped before the first keyframe: release the muxer job and MediaMuxer too.
+                    mediaStoreTarget?.stopRecord()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error stopping record", e)
+            }
+            try {
+                if (stream.isStreaming) {
+                    stream.stopStream()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error stopping stream", e)
+            }
+            try {
+                stream.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error releasing GenericStream", e)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            savedName = mediaStoreTarget?.finalizeMediaStore()
+        }
+        mediaStoreTarget = null
+
+        val projection = mediaProjection
+        mediaProjection = null
+        if (projection != null) {
+            if (projectionCallbackRegistered) {
+                try {
+                    projection.unregisterCallback(projectionCallback)
+                } catch (_: Exception) {
+                }
+                projectionCallbackRegistered = false
+            }
+            try {
+                projection.stop()
+            } catch (_: Exception) {
+            }
+            // RootEncoder keeps the projection in a static singleton; drop it so it can be GC'd.
+            if (MediaProjectionHandler.mediaProjection === projection) {
+                MediaProjectionHandler.mediaProjection = null
+            }
+        }
+
+        releaseWakeLock()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (stopService) {
+            stopSelf()
+        }
+        return savedName
+    }
+
+    private fun acquireWakeLock() {
+        releaseWakeLock()
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BabaTTS:ScreenCaptureWakeLock").apply {
+            setReferenceCounted(false)
+            // Timeout is a safety net if cleanup is ever skipped; no stream runs this long.
+            acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val wl = wakeLock
+        wakeLock = null
+        if (wl != null && wl.isHeld) {
+            try {
+                wl.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.capture_notification_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.capture_notification_channel_desc)
+                setShowBadge(false)
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(statusText: String): Notification {
+        val mainIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingMain = PendingIntent.getActivity(
+            this,
+            10,
+            mainIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val pendingStop = PendingIntent.getService(
+            this,
+            11,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.baba_mascot)
+            .setContentTitle(getString(R.string.capture_notification_title))
+            .setContentText(statusText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
+            .setContentIntent(pendingMain)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(R.drawable.baba_mascot, getString(R.string.capture_action_stop), pendingStop)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun startForegroundWithState(
+        statusText: String,
+        micEnabled: Boolean,
+        micGranted: Boolean
+    ) {
+        val notification = buildNotification(statusText)
+        val types = CaptureConfig.computeForegroundServiceTypes(
+            sdkInt = Build.VERSION.SDK_INT,
+            micEnabled = micEnabled,
+            micPermissionGranted = micGranted
+        )
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+    }
+
+    private fun updateNotification(statusText: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.notify(NOTIFICATION_ID, buildNotification(statusText))
+    }
+
+    private fun emitStatus(status: CaptureStatus) {
+        statusSeq++
+        _statusFlow.value = status
+        sendBroadcast(Intent(ACTION_STATUS_CHANGED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        if (!isStopping) {
+            stopCaptureInternal(errorMessage = null)
+        }
+        stopTransitionExecutor.shutdown()
+        super.onDestroy()
+    }
+}

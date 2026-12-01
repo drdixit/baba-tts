@@ -15,12 +15,21 @@
     <string name="permission_required_desc">Grant overlay permission so Baba TTS can float above mobile games and Streamlabs.</string>
     <string name="btn_grant_permission">Grant Overlay Permission</string>
 
-    <string name="hero_title">Floating HUD Control</string>
+    <string name="hero_title">Floating HUD</string>
     <string name="hero_status_running">Overlay is live on screen</string>
-    <string name="hero_status_stopped">Overlay is currently stopped</string>
-    <string name="hero_hint">Swipe left or right to skip. Tap for controls. Hold &amp; drag to move.</string>
-    <string name="btn_start_overlay">Start Floating Overlay</string>
-    <string name="btn_stop_overlay">Stop Floating Overlay</string>
+    <string name="hero_status_stopped">Overlay is off</string>
+    <string name="hero_hint">Swipe: Skip · Tap: Controls · Hold: Move</string>
+    <string name="btn_start_overlay">Start Overlay</string>
+    <string name="btn_stop_overlay">Stop Overlay</string>
+
+    <string name="nav_live">Go Live</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_overlay">Overlay</string>
+    <string name="gesture_tip_swipe">Swipe · Skip</string>
+    <string name="gesture_tip_tap">Tap · Controls</string>
+    <string name="gesture_tip_hold">Hold · Move</string>
+    <string name="label_capture_setup">Broadcast Setup</string>
+    <string name="label_capture_advanced">Video &amp; Audio Settings</string>
 
     <string name="appearance_title">Overlay Preview &amp; Style</string>
     <string name="appearance_subtitle">Tap the preview card to cycle chatter glass colors.</string>
@@ -36,13 +45,13 @@
     <string name="font_nunito">Nunito</string>
     <string name="font_mono">JetBrains Mono</string>
 
-    <string name="simulator_title">Live Chat Simulator</string>
-    <string name="simulator_subtitle">Send test messages to verify speech and word highlighting.</string>
+    <string name="simulator_title">Test Chat Voice</string>
+    <string name="simulator_subtitle">Tap a preset or type a message to preview TTS &amp; karaoke highlights.</string>
     <string name="btn_sim_greeting">Greeting</string>
     <string name="btn_sim_long">Long Subtitle</string>
     <string name="btn_sim_burst">3x Burst</string>
     <string name="hint_custom_text">Type a test chat message…</string>
-    <string name="btn_speak_custom">Speak with Karaoke Fill</string>
+    <string name="btn_speak_custom">Speak</string>
 
     <string name="speech_title">Speech Engine</string>
     <string name="engine_azure">Azure Neural</string>
@@ -75,7 +84,6 @@
     <string name="label_azure_voice">Fallback / Single Voice ID</string>
     <string name="helper_azure_voice">Used when Random voice is off or if no pool voices are selected.</string>
     <string name="label_azure_key">Azure Subscription Key</string>
-    <string name="hint_azure_key">Enter Azure Speech subscription key</string>
     <string name="helper_azure_key">Paste your Azure Speech subscription key (uses System TTS if empty).</string>
     <string name="btn_save_config">Save Speech Config</string>
 
@@ -91,6 +99,93 @@
     <string name="label_yt_chat_mode">Chat Mode</string>
     <string name="yt_mode_live">Live Chat (All)</string>
     <string name="yt_mode_top">Top Chat</string>
-    <string name="btn_apply_youtube">Connect &amp; Save YouTube</string>
+    <string name="btn_apply_youtube">Connect Chat</string>
     <string name="cd_yt_switch">Enable YouTube Live Chat listener</string>
+
+    <string name="capture_title">Record &amp; Go Live</string>
+    <string name="capture_pill_off">Off</string>
+    <string name="capture_pill_preparing">Starting</string>
+    <string name="capture_pill_recording">Recording</string>
+    <string name="capture_pill_live">LIVE</string>
+    <string name="capture_pill_reconnecting">Reconnecting</string>
+    <string name="capture_pill_error">Error</string>
+    <string name="capture_pill_unsupported">Android 10+</string>
+    <string name="capture_status_ready">Ready to record or stream (%1$d×%2$d · %3$d fps · %4$s · 48 kHz)</string>
+    <string name="capture_status_unsupported">Requires Android 10+</string>
+    <string name="label_capture_mode">Capture Mode</string>
+    <string name="capture_mode_record">Record</string>
+    <string name="capture_mode_live">Go Live</string>
+    <string name="capture_mode_both">Both</string>
+    <string name="section_stream_destination">Stream Destination</string>
+    <string name="section_video_settings">Video</string>
+    <string name="section_audio_settings">Audio</string>
+    <string name="label_capture_orientation">Orientation</string>
+    <string name="capture_orientation_vertical">Vertical · 9:16</string>
+    <string name="capture_orientation_horizontal">Horizontal · 16:9</string>
+    <string name="label_capture_quality">Quality</string>
+    <string name="capture_quality_720p">720p</string>
+    <string name="capture_quality_1080p">1080p</string>
+    <string name="label_capture_bitrate">Video Bitrate</string>
+    <string name="capture_bitrate_auto">Auto</string>
+    <string name="capture_bitrate_2m">2M</string>
+    <string name="capture_bitrate_3m">3M</string>
+    <string name="capture_bitrate_5m">5M</string>
+    <string name="capture_bitrate_8m">8M</string>
+    <string name="helper_capture_bitrate_auto">Auto starts at %1$s for %2$s and adapts to connection.</string>
+    <string name="helper_capture_bitrate_auto_record">Auto records at %1$s for %2$s.</string>
+    <string name="helper_capture_bitrate_fixed">Fixed at %1$s · adaptive network scaling off.</string>
+    <string name="helper_capture_audio_volume_dock">Stream TTS Volume is controlled in the live dock above.</string>
+    <string name="label_overlay_typography">Subtitle Typography</string>
+    <string name="label_capture_frame">Frame</string>
+    <string name="capture_frame_fit">Fit · black bars</string>
+    <string name="capture_frame_fill">Fill · crop edges</string>
+    <string name="helper_capture_frame">Fit keeps the whole screen; Fill crops to cover.</string>
+    <string name="label_capture_stream_key">YouTube Stream Key or RTMP(S) URL</string>
+    <string name="hint_capture_stream_key">Paste stream key or rtmps://…</string>
+    <string name="helper_capture_stream_key">Defaults to YouTube RTMPS unless a full URL is entered.</string>
+    <string name="label_capture_mic">Include Microphone</string>
+    <string name="cd_capture_mic">Toggle microphone capture alongside internal audio</string>
+    <string name="helper_capture_mic">Bluetooth headsets drop to call quality when mic is on.</string>
+    <string name="label_capture_ducking">Auto-Duck Game Audio</string>
+    <string name="cd_capture_ducking">Lower game and other app audio in the recording or stream while Baba TTS speaks</string>
+    <string name="helper_capture_ducking">Lowers game volume ~10 dB on stream while TTS speaks.</string>
+    <string name="label_capture_stream_tts_volume">Stream TTS Volume</string>
+    <string name="cd_capture_stream_tts_volume">Adjust TTS volume on stream and recording from 0 to 100 percent</string>
+    <string name="capture_stream_tts_volume_value">%1$d%%</string>
+    <string name="helper_capture_stream_tts_volume">Stream &amp; recording loudness (independent of phone Media volume).</string>
+    <string name="capture_status_starting">Starting capture…</string>
+    <string name="capture_status_creating_broadcast">Creating YouTube broadcast…</string>
+    <string name="capture_yt_account_signed_out">YouTube account: Not signed in</string>
+    <string name="capture_yt_account_signed_in">Signed in as %1$s</string>
+    <string name="btn_yt_sign_in">Sign in with YouTube</string>
+    <string name="btn_yt_signing_in">Signing in…</string>
+    <string name="btn_yt_sign_out">Sign out</string>
+    <string name="label_capture_broadcast_title">Broadcast Title</string>
+    <string name="hint_capture_broadcast_title">Baba TTS Live</string>
+    <string name="label_capture_privacy">Privacy</string>
+    <string name="capture_privacy_public">Public</string>
+    <string name="capture_privacy_unlisted">Unlisted</string>
+    <string name="capture_privacy_private">Private</string>
+    <string name="btn_start_capture">Start Capture</string>
+    <string name="btn_stop_capture">Stop Capture</string>
+    <string name="capture_notification_channel_name">Screen Capture &amp; Live Stream</string>
+    <string name="capture_notification_channel_desc">Status and controls for screen recording and YouTube Live streaming</string>
+    <string name="capture_notification_title">Baba TTS Capture</string>
+    <string name="capture_action_stop">Stop</string>
+    <string name="capture_error_audio_permission">Baba TTS needs audio permission so viewers can hear TTS</string>
+    <string name="btn_open_settings">Open settings</string>
+    <string name="capture_warning_tts_unverified">Can\'t confirm viewers hear TTS over the game audio. Check your stream.</string>
+    <string name="capture_warning_tts_not_captured">TTS isn\'t reaching the stream. Your TTS voice app may block recording; try Azure voices.</string>
+    <string name="capture_warning_overlay_off">TTS overlay is off, so the stream won\'t have TTS. Start the overlay first.</string>
+    <string name="capture_warning_overlay_off_active">TTS overlay is off, so the stream won\'t have TTS.</string>
+    <string name="capture_warning_unverified_tts">Can\'t verify TTS in the stream on this device.</string>
+
+    <!-- Accessibility descriptions -->
+    <string name="cd_header_overlay_pill">Floating overlay status: %1$s. Tap to open Go Live tab</string>
+    <string name="cd_header_capture_pill">Capture status: %1$s. Tap to open Go Live tab</string>
+    <string name="cd_preview_stage">Overlay preview card using %1$s glass theme. Tap to cycle theme</string>
+    <string name="cd_state_expanded">Expanded</string>
+    <string name="cd_state_collapsed">Collapsed</string>
+    <string name="cd_state_selected">Selected</string>
+    <string name="cd_state_not_selected">Not selected</string>
 </resources>

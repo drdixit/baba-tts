@@ -8,11 +8,11 @@ A native Android streaming companion app for **Baba TTS**, providing an always-o
 
 1. **Persistent Top-Right Floating Overlay (`SYSTEM_ALERT_WINDOW`):**
    - Managed via a dedicated `FloatingOverlayService` using `WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY`.
-   - Anchored at `Gravity.TOP or Gravity.END` (x = 16dp, y = 64dp) with `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` so landscape games never clip the HUD.
+   - Starts near the top-right corner with `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` so landscape games never clip the HUD.
    - **Zero Game Interruption (`FLAG_NOT_FOCUSABLE` | `FLAG_NOT_TOUCH_MODAL`):** Does not steal keyboard focus, touch inputs, or virtual joystick controls in mobile games (PUBG Mobile, COD Mobile, Free Fire).
-   - **Stealth Dock Mode:** When idle, auto-collapses to a compact 36dp docked badge at 40% opacity (`alpha = 0.4f`) so it never blocks the minimap or field of view.
-   - **Active Speaking Mode:** Expands with spring physics to 95% opacity, showing a 💬 speech-bubble handle (no avatar or platform badge), pulsing status ring, live equalizer waveform bars, sender username, and the full message text. Long messages are never truncated: the overlay grows to fit and stays on screen.
-   - **Draggable & Dockable:** Drag anywhere; releases snap with spring animation to the nearest screen edge.
+   - **Stealth Dock Mode:** When idle, auto-collapses to a compact docked badge so it never blocks the minimap or field of view.
+   - **Active Speaking Mode:** Expands while speaking to show equalizer bars, the sender's name and the message (up to 8 lines; longer messages end in "…"), with the current word highlighted.
+   - **Move & Skip:** Long-press to drag; the position is remembered. Swipe sideways to skip the current message.
 
 2. **Streamlabs Mobile Audio Integration (`AudioPlaybackCapture`):**
    - Configured with `AudioAttributes.ALLOW_CAPTURE_BY_ALL`, `AudioAttributes.USAGE_MEDIA`, and `AudioAttributes.CONTENT_TYPE_SPEECH`.
@@ -26,7 +26,6 @@ A native Android streaming companion app for **Baba TTS**, providing an always-o
 4. **Standalone Interactive Demo & Simulator:**
    - One-tap permission grant wizard.
    - Preset simulation triggers: Greeting, Long Subtitles, 3x Queue Burst, and Custom Text.
-   - In-app interactive gaming canvas to verify touch pass-through directly under the floating HUD.
 
 ---
 
@@ -38,16 +37,25 @@ android/
 │   ├── src/main/
 │   │   ├── AndroidManifest.xml          # Overlay & Foreground Service permissions
 │   │   ├── java/com/babatts/overlay/
+│   │   │   ├── capture/                 # Screen recording + YouTube Live (RootEncoder)
+│   │   │   │   ├── ScreenCaptureService.kt  # Foreground capture service, encoder, reconnect
+│   │   │   │   ├── DuckingAudioSource.kt    # Game/TTS/mic capture, ducking, TTS check
+│   │   │   │   ├── TtsCaptureMonitor.kt     # Warns when viewers can't hear TTS
+│   │   │   │   ├── StreamKeyStore.kt        # Keystore-encrypted stream key
+│   │   │   │   └── youtube/                 # Sign-in + broadcast creation (Data API v3)
 │   │   │   ├── model/ChatMessage.kt     # Chat data model
 │   │   │   ├── service/FloatingOverlayService.kt # WindowManager overlay service
-│   │   │   ├── tts/BabaSpeechEngine.kt  # Android TTS engine with stream capture
+│   │   │   ├── tts/BabaSpeechEngine.kt  # Speech queue: Azure + system TTS, word timing
+│   │   │   ├── tts/AzureTtsClient.kt    # Azure WebSocket/REST synthesis with backoff
+│   │   │   ├── youtube/                 # Live chat poller and message parser
 │   │   │   └── ui/MainActivity.kt       # Demo & interactive touch testing harness
 │   │   └── res/
 │   │       ├── layout/overlay_bubble.xml # Floating HUD layout (Bubble + Username + Message + Actions)
 │   │       ├── layout/activity_main.xml  # Interactive controller dashboard
 │   │       └── drawable/                # Glassmorphic shapes and Baba mascot
 │   └── src/test/java/com/babatts/overlay/
-│       └── AudioAndQueueTest.kt         # Streamlabs capture & queue unit tests
+│       ├── AudioAndQueueTest.kt         # TTS engine, queue & overlay unit tests
+│       └── *Test.kt                     # Capture config, ducking, monitor, stream key, YouTube API
 ├── build.gradle.kts                     # Root build configuration
 ├── settings.gradle.kts                  # Project settings
 └── local.properties                     # Android SDK path configuration
@@ -74,7 +82,71 @@ android/
 Output APK location:
 `android/app/build/outputs/apk/debug/app-debug.apk`
 
+Release builds (`./gradlew assembleRelease`) are minified and come out **unsigned**; sign them with your own keystore before installing, and register that key's SHA-1 for YouTube sign-in (see below).
+
 ### Install on Device
 ```bash
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
+
+---
+
+## 🎥 Record & Go Live
+
+The **Record & Go Live** card captures the Android display alongside internal audio (games + Baba TTS speech) and an optional microphone track, supporting local MP4 recording (`Movies/BabaTTS/BabaTTS_yyyyMMdd_HHmmss.mp4`), YouTube Live RTMPS streaming, or both simultaneously. Audio is 48 kHz stereo 128 kbps AAC.
+
+### Options
+- **Orientation:** **Vertical (9:16)** (`720×1280` / `1080×1920`, default) or **Horizontal (16:9)** (`1280×720` / `1920×1080`).
+- **Quality:** **720p** (3 Mbps default, 30 fps) or **1080p** (5 Mbps default, 30 fps). If the phone's encoder can't do 1080p, the app steps down to 720p and says so.
+- **Video Bitrate:** **Auto** (starts at 3 Mbps for 720p / 5 Mbps for 1080p and adapts to network congestion while streaming) or fixed presets (**2M**, **3M**, **5M**, **8M**). Note that in *Both* mode, *Auto* congestion scaling also applies to the local MP4 file.
+- **Frame:** *Fit* adds black bars; *Fill* crops the edges to fill the frame.
+- **Auto-Duck Game Audio:** lowers game audio to 30% under TTS and comes back after.
+- **Viewers always hear TTS:** the app checks the captured audio live. If TTS isn't reaching the recording or stream (a voice app blocking capture, a phone that can't separate the audio), it stops ducking and shows a warning on the card and in the notification. Only your own overlay Mute silences TTS on purpose.
+- **Privacy** for broadcasts created by sign-in defaults to **Public**; change it on the card.
+- **Stream key** is encrypted with the Android Keystore and excluded from backups.
+
+### Limitations & Notes
+- **Android 10+ (API 29+) Required:** Internal audio capture (`AudioPlaybackCapture`) is unavailable on Android 9 and below; on older versions the card displays *"Requires Android 10+"* with controls disabled.
+- **Choose "Entire screen":** When prompted by Android's screen-sharing dialog on Android 14+, keep **"Entire screen"** selected so the Baba TTS floating overlay remains visible in the recording/stream.
+- **Game Audio Capture Blocking:** Some games or media apps explicitly opt out of `AudioPlaybackCapture` (`ALLOW_CAPTURE_BY_NONE`), which will silence their audio while Baba TTS remains audible.
+- **Bluetooth Headset Mic Quality:** Enabling **Include Microphone** while using a Bluetooth headset switches the headset to HFP/call profile, lowering playback audio quality.
+- **YouTube 24-Hour Verification Wait:** Brand-new YouTube channels must enable Live Streaming in YouTube Studio and wait up to 24 hours before YouTube accepts RTMPS broadcasts for a pasted stream key.
+
+---
+
+## 🔑 YouTube sign-in setup
+
+The **Record & Go Live** card supports one-tap **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and fills your YouTube Live Chat channel ID if empty).
+
+> **Note:** If you only want to use the **stream-key** option (pasting a stream key or `rtmps://` URL directly), **none of the setup below is required**.
+
+Because Android OAuth clients are matched by package name and signing certificate SHA-1 (with no client secret shipped in the APK), each build key requires an OAuth client in your own Google Cloud project:
+
+1. **Create a Google Cloud project** in the [Google Cloud Console](https://console.cloud.google.com/).
+2. **Enable the API:** Go to **APIs & Services → Library**, search for **YouTube Data API v3**, and click **Enable**.
+3. **Configure the OAuth consent screen:**
+   - Go to **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Branding / Audience**).
+   - Choose **External** user type and keep publishing status in **Testing** mode.
+   - Add the `https://www.googleapis.com/auth/youtube` scope.
+   - Add your Google account(s) under **Test users** (Google allows up to **100 test users** in Testing mode; during sign-in Google will display an *"unverified app"* warning that you can continue past).
+4. **Get your signing certificate SHA-1:**
+   - For local **debug** builds, inspect the Android debug keystore (`androiddebugkey`):
+     ```bash
+     # macOS / Linux
+     keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
+
+     # Windows (PowerShell)
+     keytool -list -v -keystore "$env:USERPROFILE\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
+     ```
+     (Or run `./gradlew signingReport` inside `android/` and copy the `SHA1` under `Variant: debug`.)
+   - **Release builds** signed with a different keystore need their **own** Android OAuth client registered with the release keystore's SHA-1.
+5. **Create the Android OAuth client:**
+   - Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
+   - Application type: **Android**.
+   - Package name: `com.babatts.overlay`.
+   - SHA-1 certificate fingerprint: paste the SHA-1 from step 4.
+   - Save (no code changes or client IDs need to be pasted into the app; Play Services matches package name + SHA-1 automatically, though changes can take a few minutes to propagate).
+
+### Quota Notes
+- YouTube Data API v3 has a default quota of **10,000 units/day**.
+- Creating a broadcast (`liveBroadcasts.insert` + `liveBroadcasts.bind` + `liveStreams.list`/`insert`) uses only a small fraction of the daily quota (around **100–200 units** per stream start, and Baba TTS reuses one persistent `liveStream` ID across sessions).

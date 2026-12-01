@@ -2,6 +2,7 @@ package com.babatts.overlay.tts
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.os.SystemClock
 import android.util.Log
 import com.babatts.overlay.model.WordBoundary
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,12 +38,39 @@ data class AzureSynthesisResult(
  */
 class AzureTtsClient(
     private val context: Context,
-    @Volatile var key: String = DEFAULT_KEY,
-    @Volatile var region: String = DEFAULT_REGION,
+    key: String = DEFAULT_KEY,
+    region: String = DEFAULT_REGION,
     @Volatile var defaultVoice: String = DEFAULT_VOICE
 ) {
 
+    /** Changing the key or region clears the failure backoff so a corrected key works at once. */
+    @Volatile
+    var key: String = key
+        set(value) {
+            val changed = value != field
+            field = value
+            if (changed) clearBackoff()
+        }
+
+    @Volatile
+    var region: String = region
+        set(value) {
+            val changed = value != field
+            field = value
+            if (changed) clearBackoff()
+        }
+
     companion object {
+        private const val WS_BACKOFF_MS = 60_000L
+        private const val REST_BACKOFF_MS = 20_000L
+
+        /**
+         * REST failures that hit every message (bad key, quota, outage). A 400/404 from one
+         * message's voice or text must not switch Azure off for the others.
+         */
+        internal fun isGlobalRestFailure(code: Int): Boolean =
+            code == 401 || code == 403 || code == 429 || code >= 500
+
         const val TAG = "AzureTtsClient"
         const val DEFAULT_KEY = ""
         const val DEFAULT_REGION = "centralindia"
@@ -181,6 +209,23 @@ class AzureTtsClient(
         }
     }
 
+    @Volatile
+    private var wsBackoffUntilMs = 0L
+    @Volatile
+    private var restBackoffUntilMs = 0L
+
+    private fun clearBackoff() {
+        wsBackoffUntilMs = 0L
+        restBackoffUntilMs = 0L
+    }
+
+    /** Ignores failures from a request made with a key/region the user has since changed. */
+    private fun startBackoff(k: String, r: String, websocket: Boolean) {
+        if (k != key.trim() || r != region.trim()) return
+        val now = SystemClock.elapsedRealtime()
+        if (websocket) wsBackoffUntilMs = now + WS_BACKOFF_MS else restBackoffUntilMs = now + REST_BACKOFF_MS
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -200,8 +245,16 @@ class AzureTtsClient(
             return null
         }
 
+        // Circuit breaker: after a failure, skip the slow path for a while instead of making every
+        // message wait out the same timeouts again.
+        val now = SystemClock.elapsedRealtime()
+        if (now < restBackoffUntilMs) {
+            Log.d(TAG, "Azure backing off after recent failure; using System TTS")
+            return null
+        }
+
         // 1. Try WebSocket synthesis
-        try {
+        if (now >= wsBackoffUntilMs) try {
             val wsResult = synthesizeViaWebSocket(text, voice, trimmedKey, trimmedRegion)
             if (wsResult != null && wsResult.audioFile.length() > 0) {
                 if (wsResult.wordBoundaries.isNotEmpty()) {
@@ -217,6 +270,7 @@ class AzureTtsClient(
             wsResult?.audioFile?.delete()
         } catch (e: Exception) {
             Log.w(TAG, "Azure WebSocket exception: ${e.message}")
+            startBackoff(trimmedKey, trimmedRegion, websocket = true)
         }
 
         // 2. Fallback to Azure REST synthesis
@@ -229,7 +283,9 @@ class AzureTtsClient(
             }
             restResult?.audioFile?.delete()
         } catch (e: Exception) {
+            // Network error or timeout: affects every message.
             Log.e(TAG, "Azure REST synthesis error: ${e.message}")
+            startBackoff(trimmedKey, trimmedRegion, websocket = false)
         }
 
         return null
@@ -246,6 +302,7 @@ class AzureTtsClient(
         val wordBoundaries = mutableListOf<WordBoundary>()
         val latch = CountDownLatch(1)
         val hasError = AtomicBoolean(false)
+        val serverAborted = AtomicBoolean(false)
         val requestId = UUID.randomUUID().toString().replace("-", "").uppercase()
         val timestamp = getIsoTimestamp()
 
@@ -351,6 +408,18 @@ class AzureTtsClient(
                 latch.countDown()
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // Azure closes the socket on a per-message problem (e.g. unsupported voice).
+                // Finish now instead of waiting out the latch; not a connection failure.
+                if (code != 1000) {
+                    // Any audio received so far is cut off; don't play a truncated clip.
+                    Log.w(TAG, "WebSocket closed by server: $code $reason")
+                    serverAborted.set(true)
+                }
+                webSocket.close(1000, null)
+                latch.countDown()
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 latch.countDown()
             }
@@ -371,7 +440,12 @@ class AzureTtsClient(
             boundariesCopy = wordBoundaries.toList()
         }
 
-        if (!success || hasError.get() || audioBytes.isEmpty()) {
+        if (!success || hasError.get() || serverAborted.get() || audioBytes.isEmpty()) {
+            // Connection failure or timeout: skip WebSocket for a while. A turn that just
+            // returned no audio (e.g. a bad voice name) only affects this message.
+            if (!success || hasError.get()) {
+                startBackoff(k, r, websocket = true)
+            }
             ws.cancel()
             return null
         }
@@ -402,6 +476,9 @@ class AzureTtsClient(
         val bodyBytes = httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 Log.e(TAG, "Azure REST error code: ${response.code}")
+                if (isGlobalRestFailure(response.code)) {
+                    startBackoff(k, r, websocket = false)
+                }
                 return null
             }
             response.body?.bytes() ?: return null

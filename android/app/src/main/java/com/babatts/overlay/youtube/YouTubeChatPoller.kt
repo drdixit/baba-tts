@@ -699,6 +699,7 @@ class YouTubeChatPoller(
                 }
 
                 val watermark = activeWatermarkUsec.get()
+                val deliveredBeforeBatch = deliveredCount
                 for (i in 0 until actions.length()) {
                     if (!isSessionActive(expectedVersion, expectedWorkerGen)) return
                     val act = actions.optJSONObject(i) ?: continue
@@ -740,16 +741,21 @@ class YouTubeChatPoller(
                         )
                         listener.onMessageReceived(chatMsg, parsed.isSuperchat)
                         deliveredCount++
-                        emitSessionStatus(
-                            expectedVersion,
-                            expectedWorkerGen,
-                            State.CONNECTED,
-                            "Live ($videoId • $modeLabel • $deliveredCount spoken)",
-                            videoId = videoId,
-                            resolvedChannelId = resolvedChannelId,
-                            channelInput = cfg.channelId
-                        )
                     }
+                }
+                // One status update per poll batch, not per message: each one is a broadcast.
+                if (deliveredCount != deliveredBeforeBatch &&
+                    isSessionActive(expectedVersion, expectedWorkerGen)
+                ) {
+                    emitSessionStatus(
+                        expectedVersion,
+                        expectedWorkerGen,
+                        State.CONNECTED,
+                        "Live ($videoId • $modeLabel • $deliveredCount spoken)",
+                        videoId = videoId,
+                        resolvedChannelId = resolvedChannelId,
+                        channelInput = cfg.channelId
+                    )
                 }
                 isInitialPoll = false
             } else if (isInitialPoll) {
