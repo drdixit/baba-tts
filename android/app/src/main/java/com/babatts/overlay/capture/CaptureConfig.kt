@@ -48,6 +48,29 @@ enum class BroadcastPrivacy(val apiValue: String) {
     }
 }
 
+/** YouTube categories a live video can be filed under (IDs are fixed by YouTube). */
+enum class BroadcastCategory(val id: String, val label: String) {
+    SCIENCE_TECH("28", "Science & Technology"),
+    GAMING("20", "Gaming"),
+    ENTERTAINMENT("24", "Entertainment"),
+    PEOPLE_BLOGS("22", "People & Blogs"),
+    EDUCATION("27", "Education"),
+    HOWTO_STYLE("26", "Howto & Style"),
+    COMEDY("23", "Comedy"),
+    MUSIC("10", "Music"),
+    SPORTS("17", "Sports"),
+    NEWS_POLITICS("25", "News & Politics"),
+    FILM_ANIMATION("1", "Film & Animation"),
+    AUTOS_VEHICLES("2", "Autos & Vehicles"),
+    TRAVEL_EVENTS("19", "Travel & Events"),
+    PETS_ANIMALS("15", "Pets & Animals"),
+    NONPROFITS_ACTIVISM("29", "Nonprofits & Activism");
+
+    companion object {
+        fun fromPref(value: String?): BroadcastCategory = entries.firstOrNull { it.id == value } ?: SCIENCE_TECH
+    }
+}
+
 enum class CaptureOrientation(
     val prefValue: String,
     val shortName: String,
@@ -164,7 +187,17 @@ data class CaptureStatus(
     val savedFileName: String? = null,
     val warningMessage: String? = null,
     val cameraActive: Boolean = false,
-    val cameraWarning: String? = null
+    val cameraWarning: String? = null,
+    val micActive: Boolean = false,
+    val micWarning: String? = null,
+    /** Id of the last live mic request the service has answered; 0 when none this session. */
+    val micRequestId: Long = 0L,
+    /** Streaming to a broadcast managed through the YouTube API (not a pasted stream key). */
+    val youtubeBroadcast: Boolean = false,
+    /** The app created that broadcast, as opposed to the user picking an existing one. */
+    val broadcastCreatedByApp: Boolean = false,
+    /** SystemClock.elapsedRealtime() when the recording or stream started; 0 before that. */
+    val startedAtElapsedMs: Long = 0L
 )
 
 data class VideoSessionConfig(
@@ -189,7 +222,9 @@ enum class CameraPipSize(
 ) {
     SMALL("small", "Small", 0.22f),
     MEDIUM("medium", "Medium", 0.28f),
-    LARGE("large", "Large", 0.36f);
+    LARGE("large", "Large", 0.36f),
+    EXTRA_LARGE("extra_large", "XL", 0.50f),
+    HUGE("huge", "XXL", 0.66f);
 
     companion object {
         fun fromPref(value: String?): CameraPipSize {
@@ -403,6 +438,16 @@ object CaptureConfig {
         val micToken = if (micEnabled) "Mic On" else "Mic Off"
         val duckToken = if (duckingEnabled) "Duck On" else "Duck Off"
         return "${orientation.shortName} · ${quality.shortName} · $bitrateToken · $fitToken · $micToken · $duckToken"
+    }
+
+    /** The one name for a running session, shared by the Go Live card and the notification. */
+    fun sessionTitle(status: CaptureStatus): String = when (status.state) {
+        CaptureState.RECORDING -> "RECORDING"
+        CaptureState.LIVE -> if (status.youtubeBroadcast) "LIVE ON YOUTUBE" else "STREAMING"
+        CaptureState.RECONNECTING -> "RECONNECTING…"
+        CaptureState.PREPARING ->
+            if (status.mode?.includesStream == true) "GOING LIVE…" else "STARTING RECORDING…"
+        else -> "READY"
     }
 
     /**

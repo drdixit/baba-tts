@@ -12,4 +12,9 @@ data class ChatMessage(
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
     val authorId: String? = null
-)
+) {
+    companion object {
+        /** YouTube sends handles as "@name"; the UI adds its own "@", so store names without it. */
+        fun normalizeAuthor(raw: String): String = raw.trim().trimStart('@').trim()
+    }
+}

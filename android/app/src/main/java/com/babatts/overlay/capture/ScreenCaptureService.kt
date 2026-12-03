@@ -1,5 +1,9 @@
 package com.babatts.overlay.capture
 
+import com.babatts.overlay.capture.youtube.LiveProgress
+import com.babatts.overlay.youtube.LiveChatSession
+import com.babatts.overlay.capture.youtube.YouTubeErrorReason
+import com.babatts.overlay.capture.youtube.YouTubeApiException
 import android.Manifest
 import android.app.Activity
 import android.app.Notification
@@ -67,18 +71,31 @@ class ScreenCaptureService : Service() {
         const val ACTION_START = "com.babatts.overlay.capture.START"
         const val ACTION_STOP = "com.babatts.overlay.capture.STOP"
         const val ACTION_UPDATE_CAMERA = "com.babatts.overlay.capture.UPDATE_CAMERA"
+        const val ACTION_UPDATE_MIC = "com.babatts.overlay.capture.UPDATE_MIC"
         const val ACTION_STATUS_CHANGED = "com.babatts.overlay.capture.STATUS_CHANGED"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_MIC_ENABLED = "extra_mic_enabled"
+        const val EXTRA_MIC_REQUEST_ID = "extra_mic_request_id"
         const val EXTRA_STREAM_URL = "extra_stream_url"
         const val EXTRA_FRAME_FIT = "extra_frame_fit"
         const val EXTRA_ORIENTATION = "extra_orientation"
         const val EXTRA_QUALITY = "extra_quality"
         const val EXTRA_BITRATE = "extra_bitrate"
         const val EXTRA_DUCKING_ENABLED = "extra_ducking_enabled"
+        private const val LIVE_CHECK_INTERVAL_MS = 3_000L
+        private const val LIVE_CHECK_SLOW_INTERVAL_MS = 10_000L
+        private const val LIVE_CHECK_WARN_AFTER_MS = 90_000L
+        private const val LIVE_CHECK_MAX_INTERVAL_MS = 5L * 60L * 1000L
+        private const val LIVE_CHECK_IDLE_AFTER_MS = 15L * 60L * 1000L
+        private const val LIVE_CHECK_IDLE_INTERVAL_MS = 60_000L
+        private const val BROADCAST_CLEANUP_RETRY_MS = 5_000L
+        private const val BROADCAST_CLEANUP_MAX_MS = 60_000L
+
+        const val EXTRA_BROADCAST_CREATED_BY_APP = "extra_broadcast_created_by_app"
+        const val EXTRA_END_BROADCAST = "extra_end_broadcast"
         const val EXTRA_YOUTUBE_BROADCAST_ID = "extra_youtube_broadcast_id"
         const val EXTRA_CAMERA_ENABLED = "extra_camera_enabled"
         const val EXTRA_CAMERA_SIZE = "extra_camera_size"
@@ -108,6 +125,10 @@ class ScreenCaptureService : Service() {
     private var activeMode: CaptureMode = CaptureMode.RECORD
     private var activeStreamUrl: String = ""
     private var activeMicEnabled: Boolean = false
+    private var activeMicWarning: String? = null
+    private var answeredMicRequestId: Long = 0L
+    private var foregroundIncludesMic: Boolean = false
+    private var duckingAudioSource: DuckingAudioSource? = null
     private var activeVideoBitrateBps: Int = CaptureConfig.VIDEO_BITRATE_BPS
     private var activeAdaptiveBitrate: Boolean = true
     private var activeFallbackNotice: String? = null
@@ -136,9 +157,21 @@ class ScreenCaptureService : Service() {
     @Volatile
     private var lastCameraTeardownElapsedMs: Long = 0L
     private var displayListenerRegistered: Boolean = false
+    @Volatile
     private var activeYoutubeBroadcastId: String? = null
-    /** True once YouTube accepted the RTMP connection for the active broadcast. */
-    private var activeBroadcastWentLive: Boolean = false
+    /** False for a broadcast the user picked: it is never deleted, and only ended on request. */
+    private var activeBroadcastCreatedByApp: Boolean = false
+    /** True once YouTube reports the active broadcast as live. */
+    private var activeBroadcastLive: Boolean = false
+    private var activeBroadcastWarning: String? = null
+    /** Identifies the current [watchUntilLive] thread; changing it stops the old one. */
+    @Volatile
+    private var liveWatchId: Int = 0
+    private var liveWatchRunning: Boolean = false
+    private var streamConnected: Boolean = false
+    /** Held while moving a broadcast towards live, so ending it always sees the final state. */
+    private val broadcastTransitionLock = Any()
+    private var sessionStartedElapsedMs: Long = 0L
     /** Stop-time YouTube calls still running; the service stays alive until they finish. */
     private val pendingBroadcastCleanups = java.util.concurrent.atomic.AtomicInteger(0)
     private var reconnectAttempt: Int = 0
@@ -208,13 +241,32 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopCaptureInternal(errorMessage = null)
+                // Nothing to stop (e.g. the session failed meanwhile): keep its status on screen.
+                if (isRunning || genericStream != null || mediaProjection != null) {
+                    stopCaptureInternal(
+                        errorMessage = null,
+                        endRequested = intent.getBooleanExtra(EXTRA_END_BROADCAST, false)
+                    )
+                } else {
+                    stopSelfIfIdle()
+                }
                 return START_NOT_STICKY
             }
             ACTION_UPDATE_CAMERA -> {
                 if (isRunning && !isStopping) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         handleUpdateCameraIntent(intent)
+                    }
+                } else {
+                    stopSelfIfIdle()
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_UPDATE_MIC -> {
+                if (isRunning && !isStopping) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        answeredMicRequestId = intent.getLongExtra(EXTRA_MIC_REQUEST_ID, 0L)
+                        handleUpdateMic(intent.getBooleanExtra(EXTRA_MIC_ENABLED, activeMicEnabled))
                     }
                 } else {
                     stopSelfIfIdle()
@@ -278,6 +330,7 @@ class ScreenCaptureService : Service() {
         val requestedBitrate = CaptureBitrate.fromPref(intent.getStringExtra(EXTRA_BITRATE))
         val duckingEnabled = intent.getBooleanExtra(EXTRA_DUCKING_ENABLED, true)
         TtsStreamAudioBus.setStreamVolumePercent(ScreenCaptureManager.loadStreamTtsVolume(applicationContext))
+        ScreenCaptureManager.applySavedMicAudio(applicationContext)
         val youtubeBroadcastId = intent.getStringExtra(EXTRA_YOUTUBE_BROADCAST_ID)?.takeIf { it.isNotBlank() }
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         val resultData = IntentCompat.getParcelableExtra(
@@ -303,10 +356,16 @@ class ScreenCaptureService : Service() {
         // Record the prepared broadcast before early consent/permission checks so failAndStop()
         // deletes the never-live broadcast instead of orphaning it on YouTube.
         activeYoutubeBroadcastId = youtubeBroadcastId
-        activeBroadcastWentLive = false
+        activeBroadcastCreatedByApp = intent.getBooleanExtra(EXTRA_BROADCAST_CREATED_BY_APP, false)
+        activeBroadcastLive = false
+        cancelLiveWatch()
+        streamConnected = false
+        activeBroadcastWarning = null
+        sessionStartedElapsedMs = 0L
         var effectiveUseCamera = useCamera
         var effectiveCameraWarning = cameraStartWarning
         foregroundIncludesCamera = useCamera
+        foregroundIncludesMic = useMic
 
         // Android 14+ requires calling startForeground with matching types BEFORE getMediaProjection.
         // If camera FGS eligibility fails (e.g. strict while-in-use gate), retry screen-only so capture continues.
@@ -343,11 +402,10 @@ class ScreenCaptureService : Service() {
             if (!foregroundEntered) {
                 val orphanBroadcastId = activeYoutubeBroadcastId
                 activeYoutubeBroadcastId = null
-                activeBroadcastWentLive = false
                 foregroundIncludesCamera = false
                 emitStatus(CaptureStatus(state = CaptureState.ERROR, message = "Unable to start screen capture"))
                 if (!orphanBroadcastId.isNullOrBlank()) {
-                    finishBroadcastAsync(orphanBroadcastId, wentLive = false)
+                    finishBroadcastAsync(orphanBroadcastId, activeBroadcastCreatedByApp, endRequested = false)
                 }
                 stopSelfIfIdle()
                 return
@@ -373,7 +431,9 @@ class ScreenCaptureService : Service() {
         isRunning = true
         activeMode = mode
         activeStreamUrl = streamUrl
+        LiveChatSession.set(if (mode.includesStream) youtubeBroadcastId else null)
         activeMicEnabled = useMic
+        activeMicWarning = null
         activeCameraEnabled = effectiveUseCamera
         activeCameraSize = cameraSize
         activeCameraPosX = cameraPosX
@@ -381,7 +441,7 @@ class ScreenCaptureService : Service() {
         activeCameraMirror = cameraMirror
         activeCaptureWarning = null
         activeCameraWarning = effectiveCameraWarning
-        isOverlayOffWarningActive = !FloatingOverlayService.isRunning
+        isOverlayOffWarningActive = mode.includesStream && !FloatingOverlayService.isRunning
         reconnectAttempt = 0
         acquireWakeLock()
         scheduleOverlayCheck(generation)
@@ -431,7 +491,7 @@ class ScreenCaptureService : Service() {
             activeAdaptiveBitrate = videoConfig.adaptiveBitrate && mode.includesStream
 
             val screenSource = ScreenSource(applicationContext, projection)
-            val audioSource: AudioSource = DuckingAudioSource(
+            val audioSource = DuckingAudioSource(
                 context = applicationContext,
                 mediaProjection = projection,
                 micEnabled = useMic,
@@ -447,8 +507,17 @@ class ScreenCaptureService : Service() {
                         if (generation != sessionGeneration || isStopping) return@post
                         failAndStop(reason)
                     }
+                },
+                onMicLost = {
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping) return@post
+                        // Ignore a late report if the user already turned the mic off or back on.
+                        if (!activeMicEnabled || duckingAudioSource?.isMicrophoneActive() == true) return@post
+                        handleMicIssue(getString(R.string.capture_warning_mic_failed))
+                    }
                 }
             )
+            duckingAudioSource = audioSource
 
             val stream = GenericStream(
                 applicationContext,
@@ -512,6 +581,7 @@ class ScreenCaptureService : Service() {
             var audioPrepared = tryPrepareAudio(stream, useMic)
             if (!audioPrepared) {
                 Log.w(TAG, "DuckingAudioSource failed to initialize; falling back to unmonitored standard audio source")
+                duckingAudioSource = null
                 try {
                     stream.changeAudioSource(createStandardAudioSource(projection, useMic))
                     audioPrepared = tryPrepareAudio(stream, useMic)
@@ -614,7 +684,8 @@ class ScreenCaptureService : Service() {
     private fun createStandardAudioSource(projection: MediaProjection, useMic: Boolean): AudioSource {
         return if (useMic) {
             MixAudioSource(projection).apply {
-                microphoneVolume = 2.0f
+                microphoneVolume = MicAudioControls.gain
+                MicAudioControls.fallbackGainListener = { microphoneVolume = it }
             }
         } else {
             InternalAudioSource(projection)
@@ -644,7 +715,7 @@ class ScreenCaptureService : Service() {
                 isStereo = CaptureConfig.AUDIO_IS_STEREO,
                 bitrate = CaptureConfig.AUDIO_BITRATE_BPS,
                 echoCanceler = useMic,
-                noiseSuppressor = useMic
+                noiseSuppressor = useMic && MicAudioControls.noiseMode != MicNoiseMode.OFF
             )
         } catch (e: Exception) {
             Log.w(TAG, "prepareAudio threw", e)
@@ -780,7 +851,7 @@ class ScreenCaptureService : Service() {
                 val statusText = current.message.takeIf { current.state.isActive } ?: "Capture active"
                 startForegroundWithState(
                     statusText = statusText,
-                    micEnabled = activeMicEnabled,
+                    micEnabled = foregroundIncludesMic,
                     micGranted = micGranted,
                     cameraEnabled = true,
                     cameraGranted = true
@@ -801,6 +872,61 @@ class ScreenCaptureService : Service() {
         } else {
             cameraPipFilter?.setCameraEnabled(true)
         }
+        refreshCurrentRunningState()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun handleUpdateMic(enabled: Boolean) {
+        val source = duckingAudioSource
+        if (source == null) {
+            // The fallback audio source fixes its microphone when capture starts.
+            activeMicWarning = getString(R.string.capture_warning_mic_not_live)
+            refreshCurrentRunningState()
+            return
+        }
+        if (!enabled) {
+            source.setMicrophoneEnabled(false)
+            activeMicEnabled = false
+            activeMicWarning = null
+            refreshCurrentRunningState()
+            return
+        }
+        if (!ScreenCaptureManager.hasMicPermission(this)) {
+            handleMicIssue(getString(R.string.capture_error_audio_permission))
+            return
+        }
+        if (!foregroundIncludesMic) {
+            try {
+                val current = _statusFlow.value
+                startForegroundWithState(
+                    statusText = current.message.takeIf { current.state.isActive } ?: "Capture active",
+                    micEnabled = true,
+                    micGranted = true,
+                    cameraEnabled = foregroundIncludesCamera,
+                    cameraGranted = ScreenCaptureManager.hasCameraPermission(this)
+                )
+                foregroundIncludesMic = true
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to promote foreground service for mid-stream mic", e)
+                handleMicIssue(getString(R.string.capture_warning_mic_fgs_blocked))
+                return
+            }
+        }
+        if (source.setMicrophoneEnabled(true)) {
+            activeMicEnabled = true
+            activeMicWarning = null
+            refreshCurrentRunningState()
+        } else {
+            handleMicIssue(getString(R.string.capture_warning_mic_failed))
+        }
+    }
+
+    private fun handleMicIssue(warning: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            duckingAudioSource?.setMicrophoneEnabled(false)
+        }
+        activeMicEnabled = false
+        activeMicWarning = warning
         refreshCurrentRunningState()
     }
 
@@ -998,9 +1124,9 @@ class ScreenCaptureService : Service() {
     private fun handleConnectionSuccess(generation: Int) {
         mainHandler.post {
             if (generation != sessionGeneration || isStopping) return@post
-            activeBroadcastWentLive = true
             reconnectPending = false
             reconnectAttempt = 0
+            streamConnected = true
             genericStream?.getStreamClient()?.setReTries(CaptureConfig.MAX_RECONNECT_ATTEMPTS)
             if (activeAdaptiveBitrate && activeMode.includesStream) {
                 bitrateAdapter.reset()
@@ -1011,12 +1137,132 @@ class ScreenCaptureService : Service() {
                     Log.w(TAG, "Unable to restore target bitrate on reconnect", e)
                 }
             }
-            val label = withFallbackNotice(
-                if (activeMode == CaptureMode.BOTH) "LIVE • Recording" else "LIVE on YouTube",
-                activeFallbackNotice
-            )
-            updateRunningState(CaptureState.LIVE, label, 0)
+            val broadcastId = activeYoutubeBroadcastId
+            if (broadcastId != null) {
+                // YouTube is receiving video, but viewers can't see it until the broadcast starts.
+                // After a reconnect it may have ended meanwhile, so ask again.
+                activeBroadcastLive = false
+                val wasLive = sessionStartedElapsedMs > 0L
+                updateRunningState(
+                    if (wasLive) CaptureState.RECONNECTING else CaptureState.PREPARING,
+                    withFallbackNotice(
+                        if (wasLive) "Reconnected. Checking with YouTube…"
+                        else "Connected. Waiting for YouTube to start the broadcast…",
+                        activeFallbackNotice
+                    ),
+                    0
+                )
+                watchUntilLive(generation, broadcastId)
+            } else {
+                showLive()
+            }
         }
+    }
+
+    private fun showLive() {
+        val destination = if (activeYoutubeBroadcastId != null) {
+            "Viewers can see your screen"
+        } else {
+            "Sending to your stream key"
+        }
+        val text = if (activeMode == CaptureMode.BOTH) "$destination • Saving a copy on phone" else destination
+        updateRunningState(CaptureState.LIVE, withFallbackNotice(text, activeFallbackNotice), 0)
+    }
+
+    /** Starts the broadcast if it doesn't start by itself, and waits until YouTube says it is live. */
+    private fun watchUntilLive(generation: Int, broadcastId: String) {
+        if (liveWatchRunning) return
+        liveWatchRunning = true
+        val watchId = ++liveWatchId
+        val startedAt = SystemClock.elapsedRealtime()
+        val shouldContinue = { generation == sessionGeneration && !isStopping && watchId == liveWatchId }
+        Thread({
+            var token: String? = null
+            var warned = false
+            var rejections = 0
+            while (shouldContinue()) {
+                try {
+                    val current = token ?: YouTubeAuthHelper.tokenForSessionBlocking(applicationContext)
+                    if (!current.isNullOrBlank()) {
+                        val (progress, freshToken) = synchronized(broadcastTransitionLock) {
+                            youTubeLiveApi.executeWithAuthRetry(
+                                initialToken = current,
+                                refreshTokenSilently = { failed ->
+                                    YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                                }
+                            ) { t -> youTubeLiveApi.advanceToLive(t, broadcastId, shouldContinue) }
+                        }
+                        token = freshToken
+                        when (progress) {
+                            LiveProgress.LIVE -> {
+                                mainHandler.post { onBroadcastLive(generation, watchId) }
+                                return@Thread
+                            }
+                            LiveProgress.ENDED -> {
+                                mainHandler.post {
+                                    if (shouldContinue()) failAndStop(getString(R.string.capture_error_broadcast_ended))
+                                }
+                                return@Thread
+                            }
+                            LiveProgress.WAITING -> rejections = 0
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Broadcast is not live yet", e)
+                    val apiError = e as? YouTubeApiException
+                    if (apiError?.reason == YouTubeErrorReason.UNAUTHORIZED) {
+                        token = null
+                    } else if (apiError != null && apiError.reason != YouTubeErrorReason.NETWORK) {
+                        // One rejection can be a passing state; repeated ones need the user.
+                        rejections++
+                        if (rejections >= 2 && !warned) {
+                            warned = true
+                            val warning = getString(R.string.capture_warning_broadcast_rejected, apiError.message)
+                            mainHandler.post { onBroadcastSlowToStart(watchId, warning) }
+                        }
+                    }
+                }
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                val slow = elapsed > LIVE_CHECK_WARN_AFTER_MS
+                if (slow && !warned) {
+                    warned = true
+                    val warning = getString(R.string.capture_warning_broadcast_not_started)
+                    mainHandler.post { onBroadcastSlowToStart(watchId, warning) }
+                }
+                val interval = when {
+                    // Rejected changes cost API quota; back off quickly.
+                    rejections > 0 -> minOf(LIVE_CHECK_MAX_INTERVAL_MS, 5_000L shl minOf(rejections, 6))
+                    elapsed > LIVE_CHECK_IDLE_AFTER_MS -> LIVE_CHECK_IDLE_INTERVAL_MS
+                    slow -> LIVE_CHECK_SLOW_INTERVAL_MS
+                    else -> LIVE_CHECK_INTERVAL_MS
+                }
+                try {
+                    Thread.sleep(interval)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+            }
+        }, "yt-live-watch").start()
+    }
+
+    private fun cancelLiveWatch() {
+        liveWatchId++
+        liveWatchRunning = false
+    }
+
+    private fun onBroadcastLive(generation: Int, watchId: Int) {
+        if (generation != sessionGeneration || isStopping || watchId != liveWatchId) return
+        liveWatchRunning = false
+        activeBroadcastLive = true
+        activeBroadcastWarning = null
+        if (streamConnected) showLive()
+    }
+
+    private fun onBroadcastSlowToStart(watchId: Int, warning: String) {
+        if (watchId != liveWatchId || isStopping || activeBroadcastLive) return
+        activeBroadcastWarning = warning
+        val current = _statusFlow.value
+        updateRunningState(current.state, current.message, current.reconnectAttempt)
     }
 
     private fun handleNewBitrate(generation: Int, bitrate: Long) {
@@ -1040,6 +1286,9 @@ class ScreenCaptureService : Service() {
             if (generation != sessionGeneration || isStopping || !activeMode.includesStream) return@post
             // RootEncoder can report one drop more than once; only schedule a single retry.
             if (reconnectPending) return@post
+            streamConnected = false
+            // A new check starts with the next connection.
+            cancelLiveWatch()
             val nextAttempt = reconnectAttempt + 1
             val delayMs = CaptureConfig.reconnectDelayMs(nextAttempt)
             val stream = genericStream
@@ -1123,7 +1372,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun syncOverlayOffWarning() {
-        val overlayOff = !FloatingOverlayService.isRunning
+        val overlayOff = activeMode.includesStream && !FloatingOverlayService.isRunning
         if (overlayOff == isOverlayOffWarningActive) return
         isOverlayOffWarningActive = overlayOff
         val current = _statusFlow.value
@@ -1134,9 +1383,11 @@ class ScreenCaptureService : Service() {
 
     private fun effectiveWarningMessage(): String? {
         return when {
+            activeBroadcastWarning != null -> activeBroadcastWarning
             isOverlayOffWarningActive -> getString(R.string.capture_warning_overlay_off_active)
             activeCaptureWarning != null -> activeCaptureWarning
-            else -> activeCameraWarning
+            activeCameraWarning != null -> activeCameraWarning
+            else -> activeMicWarning
         }
     }
 
@@ -1147,6 +1398,11 @@ class ScreenCaptureService : Service() {
     ) {
         if (isStopping) return
         val warning = effectiveWarningMessage()
+        if (sessionStartedElapsedMs == 0L &&
+            (state == CaptureState.LIVE || state == CaptureState.RECORDING)
+        ) {
+            sessionStartedElapsedMs = SystemClock.elapsedRealtime()
+        }
         emitStatus(
             CaptureStatus(
                 state = state,
@@ -1155,7 +1411,13 @@ class ScreenCaptureService : Service() {
                 reconnectAttempt = attempt,
                 warningMessage = warning,
                 cameraActive = activeCameraEnabled,
-                cameraWarning = activeCameraWarning
+                cameraWarning = activeCameraWarning,
+                micActive = activeMicEnabled,
+                micWarning = activeMicWarning,
+                micRequestId = answeredMicRequestId,
+                youtubeBroadcast = activeYoutubeBroadcastId != null,
+                broadcastCreatedByApp = activeBroadcastCreatedByApp,
+                startedAtElapsedMs = sessionStartedElapsedMs
             )
         )
         val notificationText = if (warning != null) "$warning • $statusText" else statusText
@@ -1166,17 +1428,21 @@ class ScreenCaptureService : Service() {
         stopCaptureInternal(errorMessage = reason)
     }
 
-    private fun stopCaptureInternal(errorMessage: String?) {
+    private fun stopCaptureInternal(errorMessage: String?, endRequested: Boolean = false) {
         if (isStopping) return
         isStopping = true
         sessionGeneration++
+        cancelLiveWatch()
+        streamConnected = false
         reconnectPending = false
         mainHandler.removeCallbacksAndMessages(null)
 
         val broadcastIdToComplete = activeYoutubeBroadcastId
-        val broadcastWentLive = activeBroadcastWentLive
+        val createdByApp = activeBroadcastCreatedByApp
         activeYoutubeBroadcastId = null
-        activeBroadcastWentLive = false
+        activeBroadcastWarning = null
+        sessionStartedElapsedMs = 0L
+        LiveChatSession.set(null)
         activeFallbackNotice = null
         activeCaptureWarning = null
         isOverlayOffWarningActive = false
@@ -1212,39 +1478,28 @@ class ScreenCaptureService : Service() {
         emitStatus(finalStatus)
 
         if (!broadcastIdToComplete.isNullOrBlank()) {
-            finishBroadcastAsync(broadcastIdToComplete, broadcastWentLive)
+            finishBroadcastAsync(broadcastIdToComplete, createdByApp, endRequested)
+        }
+        if (pendingBroadcastCleanups.get() > 0) {
+            updateNotification(getString(R.string.capture_notification_finishing))
         }
         stopSelfIfIdle()
     }
 
     /**
-     * Ends the broadcast on YouTube: "complete" if it went live, otherwise delete it (YouTube
-     * rejects completing a broadcast that never left the ready state). Best-effort; the service
-     * stops itself only once every pending cleanup has finished and no new session is running.
+     * Ends the broadcast on YouTube; see [YouTubeLiveApi.finishBroadcast]. Retries for a while;
+     * the service stops itself only once every pending cleanup has finished and no new session
+     * is running.
      */
-    private fun finishBroadcastAsync(broadcastId: String, wentLive: Boolean) {
+    private fun finishBroadcastAsync(broadcastId: String, createdByApp: Boolean, endRequested: Boolean) {
+        if (!createdByApp && !endRequested) return
         pendingBroadcastCleanups.incrementAndGet()
         try {
             stopTransitionExecutor.execute {
                 try {
-                    val token = YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext)
-                    if (!token.isNullOrBlank()) {
-                        youTubeLiveApi.executeWithAuthRetry(
-                            initialToken = token,
-                            refreshTokenSilently = { failed ->
-                                YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
-                            }
-                        ) { t ->
-                            if (wentLive) {
-                                youTubeLiveApi.transitionBroadcast(t, broadcastId, "complete")
-                            } else {
-                                youTubeLiveApi.deleteBroadcast(t, broadcastId)
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    // Best-effort only; enableAutoStop=true is the backstop on YouTube.
-                    Log.w(TAG, "Best-effort broadcast cleanup failed", e)
+                    val done = finishBroadcastWithRetry(broadcastId, createdByApp, endRequested)
+                    // Broadcasts the app created stop by themselves; a picked one may not.
+                    if (!done && !createdByApp) mainHandler.post { onEndBroadcastFailed() }
                 } finally {
                     pendingBroadcastCleanups.decrementAndGet()
                     mainHandler.post { stopSelfIfIdle() }
@@ -1255,6 +1510,54 @@ class ScreenCaptureService : Service() {
             pendingBroadcastCleanups.decrementAndGet()
             stopSelfIfIdle()
         }
+    }
+
+    private fun finishBroadcastWithRetry(
+        broadcastId: String,
+        createdByApp: Boolean,
+        endRequested: Boolean
+    ): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + BROADCAST_CLEANUP_MAX_MS
+        while (true) {
+            try {
+                val token = YouTubeAuthHelper.tokenForSessionBlocking(applicationContext)
+                if (!token.isNullOrBlank()) {
+                    val done = synchronized(broadcastTransitionLock) {
+                        // Streaming to it again: it must not be ended any more.
+                        if (broadcastId == activeYoutubeBroadcastId) return true
+                        youTubeLiveApi.executeWithAuthRetry(
+                            initialToken = token,
+                            refreshTokenSilently = { failed ->
+                                YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                            }
+                        ) { t -> youTubeLiveApi.finishBroadcast(t, broadcastId, createdByApp, endRequested) }.first
+                    }
+                    if (done) return true
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Broadcast cleanup failed", e)
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) return false
+            try {
+                Thread.sleep(BROADCAST_CLEANUP_RETRY_MS)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+    }
+
+    private fun onEndBroadcastFailed() {
+        val message = getString(R.string.capture_error_end_broadcast)
+        android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+        if (isRunning) return
+        val saved = _statusFlow.value.savedFileName
+        emitStatus(
+            CaptureStatus(
+                state = CaptureState.ERROR,
+                message = if (saved != null) "$message • Saved $saved" else message,
+                savedFileName = saved
+            )
+        )
     }
 
     private fun stopSelfIfIdle() {
@@ -1275,6 +1578,12 @@ class ScreenCaptureService : Service() {
         closeCameraPipeline(waitForClose = true)
         activeCameraEnabled = false
         foregroundIncludesCamera = false
+        foregroundIncludesMic = false
+        activeMicEnabled = false
+        activeMicWarning = null
+        answeredMicRequestId = 0L
+        duckingAudioSource = null
+        MicAudioControls.fallbackGainListener = null
         activeCameraWarning = null
         fillCropFilter = null
         activeFrameWidth = 0
@@ -1390,25 +1699,51 @@ class ScreenCaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
-            action = ACTION_STOP
+        // Ending a stream is confirmed in the app; stopping a recording is immediate.
+        val status = _statusFlow.value
+        val streaming = isRunning && activeMode.includesStream
+        val pendingStop = if (streaming) {
+            PendingIntent.getActivity(
+                this,
+                12,
+                Intent(this, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_CONFIRM_END_STREAM
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                11,
+                Intent(this, ScreenCaptureService::class.java).apply { action = ACTION_STOP },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
-        val pendingStop = PendingIntent.getService(
-            this,
-            11,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val startedAt = status.startedAtElapsedMs.takeIf { isRunning } ?: 0L
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.baba_mascot)
-            .setContentTitle(getString(R.string.capture_notification_title))
+            .setContentTitle(
+                if (isRunning && status.state.isActive) CaptureConfig.sessionTitle(status)
+                else getString(R.string.capture_notification_title)
+            )
+            .setShowWhen(startedAt > 0L)
+            .setUsesChronometer(startedAt > 0L)
+            .setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - startedAt))
             .setContentText(statusText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
             .setContentIntent(pendingMain)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(R.drawable.baba_mascot, getString(R.string.capture_action_stop), pendingStop)
+            .apply {
+                if (isStopping) return@apply
+                addAction(
+                    R.drawable.baba_mascot,
+                    getString(if (streaming) R.string.btn_end_stream else R.string.btn_stop_recording),
+                    pendingStop
+                )
+            }
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
@@ -1443,7 +1778,8 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
-        if (!isStopping) {
+        // Without a session there is nothing to stop, and the last status must stay on screen.
+        if (!isStopping && (isRunning || genericStream != null || mediaProjection != null)) {
             stopCaptureInternal(errorMessage = null)
         }
         stopTransitionExecutor.shutdown()

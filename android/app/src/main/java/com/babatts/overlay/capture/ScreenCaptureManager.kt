@@ -22,6 +22,8 @@ object ScreenCaptureManager {
     const val PREFS_NAME = "baba_capture_prefs"
     private const val PREF_MODE = "capture_mode"
     private const val PREF_MIC_ENABLED = "capture_mic_enabled"
+    private const val PREF_MIC_VOLUME = "capture_mic_volume"
+    private const val PREF_MIC_NOISE_MODE = "capture_mic_noise_mode"
     private const val PREF_FRAME_FIT = "capture_frame_fit"
     private const val PREF_ORIENTATION = "capture_orientation"
     private const val PREF_QUALITY = "capture_quality"
@@ -36,8 +38,11 @@ object ScreenCaptureManager {
     private const val PREF_YT_SIGNED_IN = "capture_yt_signed_in"
     private const val PREF_YT_CHANNEL_ID = "capture_yt_channel_id"
     private const val PREF_YT_CHANNEL_TITLE = "capture_yt_channel_title"
+    private const val PREF_YT_ACCOUNT_NAME = "capture_yt_account_name"
     private const val PREF_YT_LIVE_STREAM_ID = "capture_yt_live_stream_id"
     private const val PREF_YT_BROADCAST_TITLE = "capture_yt_broadcast_title"
+    private const val PREF_YT_BROADCAST_CATEGORY = "capture_yt_broadcast_category"
+    private const val PREF_SAVE_COPY = "capture_save_copy"
     private const val PREF_YT_BROADCAST_PRIVACY = "capture_yt_broadcast_privacy"
 
     fun isSupportedApi(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -94,6 +99,18 @@ object ScreenCaptureManager {
 
     fun saveMode(context: Context, mode: CaptureMode) {
         getPrefs(context).edit().putString(PREF_MODE, mode.prefValue).apply()
+    }
+
+    /** "Also save a copy on phone". Falls back to the old three-way mode's "Both". */
+    fun loadSaveCopy(context: Context): Boolean {
+        val prefs = getPrefs(context)
+        // Stored at once: choosing Record overwrites the old mode.
+        if (!prefs.contains(PREF_SAVE_COPY)) saveSaveCopy(context, loadMode(context) == CaptureMode.BOTH)
+        return prefs.getBoolean(PREF_SAVE_COPY, false)
+    }
+
+    fun saveSaveCopy(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(PREF_SAVE_COPY, enabled).apply()
     }
 
     private fun streamKeyStore(context: Context): StreamKeyStore {
@@ -165,6 +182,23 @@ object ScreenCaptureManager {
         getPrefs(context).edit().putBoolean(PREF_DUCKING_ENABLED, enabled).apply()
     }
 
+    /** Copies the saved microphone settings into [MicAudioControls]. */
+    fun applySavedMicAudio(context: Context) {
+        val prefs = getPrefs(context)
+        MicAudioControls.setVolumePercent(prefs.getInt(PREF_MIC_VOLUME, MicAudioControls.DEFAULT_VOLUME))
+        MicAudioControls.noiseMode = MicNoiseMode.fromPref(prefs.getString(PREF_MIC_NOISE_MODE, null))
+    }
+
+    fun saveMicVolume(context: Context, percent: Int) {
+        MicAudioControls.setVolumePercent(percent)
+        getPrefs(context).edit().putInt(PREF_MIC_VOLUME, MicAudioControls.volumePercent).apply()
+    }
+
+    fun saveMicNoiseMode(context: Context, mode: MicNoiseMode) {
+        MicAudioControls.noiseMode = mode
+        getPrefs(context).edit().putString(PREF_MIC_NOISE_MODE, mode.prefValue).apply()
+    }
+
     fun loadStreamTtsVolume(context: Context): Int {
         return getPrefs(context)
             .getInt(PREF_STREAM_TTS_VOLUME, CaptureConfig.DEFAULT_STREAM_TTS_VOLUME)
@@ -228,8 +262,17 @@ object ScreenCaptureManager {
             !prefs.getString(PREF_YT_CHANNEL_ID, "").isNullOrBlank()
     }
 
-    fun saveYouTubeSignIn(context: Context, channelId: String, channelTitle: String) {
+    fun saveYouTubeSignIn(
+        context: Context,
+        channelId: String,
+        channelTitle: String,
+        accountName: String? = null
+    ) {
+        val channelChanged = loadYouTubeChannelId(context) != channelId.trim()
         getPrefs(context).edit()
+            // A reusable live stream belongs to one channel.
+            .apply { if (channelChanged) remove(PREF_YT_LIVE_STREAM_ID) }
+            .putString(PREF_YT_ACCOUNT_NAME, accountName)
             .putBoolean(PREF_YT_SIGNED_IN, true)
             .putString(PREF_YT_CHANNEL_ID, channelId.trim())
             .putString(PREF_YT_CHANNEL_TITLE, channelTitle.trim())
@@ -241,8 +284,14 @@ object ScreenCaptureManager {
             .putBoolean(PREF_YT_SIGNED_IN, false)
             .remove(PREF_YT_CHANNEL_ID)
             .remove(PREF_YT_CHANNEL_TITLE)
+            .remove(PREF_YT_ACCOUNT_NAME)
             .remove(PREF_YT_LIVE_STREAM_ID)
             .apply()
+    }
+
+    /** Google account chosen at sign-in, when Google reported it. */
+    fun loadYouTubeAccountName(context: Context): String? {
+        return getPrefs(context).getString(PREF_YT_ACCOUNT_NAME, null)?.takeIf { it.isNotBlank() }
     }
 
     fun loadYouTubeChannelId(context: Context): String {
@@ -282,6 +331,17 @@ object ScreenCaptureManager {
         getPrefs(context).edit().putString(PREF_YT_BROADCAST_PRIVACY, privacy.apiValue).apply()
     }
 
+    fun loadBroadcastCategory(context: Context): BroadcastCategory =
+        BroadcastCategory.fromPref(getPrefs(context).getString(PREF_YT_BROADCAST_CATEGORY, null))
+
+    fun saveBroadcastCategory(context: Context, category: BroadcastCategory) {
+        getPrefs(context).edit().putString(PREF_YT_BROADCAST_CATEGORY, category.id).apply()
+    }
+
+    /** Channel ID of the signed-in YouTube account, or empty when signed out. */
+    fun signedInChannelId(context: Context): String =
+        if (isYouTubeSignedIn(context)) loadYouTubeChannelId(context) else ""
+
     fun createScreenCaptureIntent(context: Context): Intent {
         val manager =
             context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -305,6 +365,7 @@ object ScreenCaptureManager {
         bitrate: CaptureBitrate = CaptureConfig.DEFAULT_BITRATE,
         duckingEnabled: Boolean = true,
         youtubeBroadcastId: String? = null,
+        broadcastCreatedByApp: Boolean = false,
         cameraEnabled: Boolean = false,
         cameraSize: CameraPipSize = CaptureConfig.DEFAULT_CAMERA_SIZE,
         cameraPosX: Float = CaptureConfig.DEFAULT_CAMERA_POS_X,
@@ -334,6 +395,7 @@ object ScreenCaptureManager {
             putExtra(ScreenCaptureService.EXTRA_CAMERA_MIRROR, cameraMirror)
             if (!youtubeBroadcastId.isNullOrBlank()) {
                 putExtra(ScreenCaptureService.EXTRA_YOUTUBE_BROADCAST_ID, youtubeBroadcastId)
+                putExtra(ScreenCaptureService.EXTRA_BROADCAST_CREATED_BY_APP, broadcastCreatedByApp)
             }
         }
         ContextCompat.startForegroundService(context, intent)
@@ -364,9 +426,25 @@ object ScreenCaptureManager {
         }
     }
 
-    fun stopCapture(context: Context) {
+    fun updateMicEnabled(context: Context, enabled: Boolean, requestId: Long) {
+        if (!isSupportedApi()) return
+        val intent = Intent(context, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_UPDATE_MIC
+            putExtra(ScreenCaptureService.EXTRA_MIC_ENABLED, enabled)
+            putExtra(ScreenCaptureService.EXTRA_MIC_REQUEST_ID, requestId)
+        }
+        try {
+            context.startService(intent)
+        } catch (_: IllegalStateException) {
+            // Capture service is not currently running
+        }
+    }
+
+    /** [endBroadcast] also ends an existing broadcast the user picked; app-created ones always end. */
+    fun stopCapture(context: Context, endBroadcast: Boolean = false) {
         val intent = Intent(context, ScreenCaptureService::class.java).apply {
             action = ScreenCaptureService.ACTION_STOP
+            putExtra(ScreenCaptureService.EXTRA_END_BROADCAST, endBroadcast)
         }
         try {
             context.startService(intent)

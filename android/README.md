@@ -71,6 +71,7 @@ android/
 
 ### Prerequisites
 - Android SDK (API 26+)
+- Android NDK 28.2.13676358 and CMake 4.1.2 (SDK Manager; builds the bundled RNNoise)
 - JDK 17+
 - Gradle 9.3+ (included via Gradle Wrapper)
 
@@ -97,14 +98,27 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 ## 🎥 Record & Go Live
 
-The **Record & Go Live** card captures the Android display alongside internal audio (games + Baba TTS speech) and an optional microphone track, supporting local MP4 recording (`Movies/BabaTTS/BabaTTS_yyyyMMdd_HHmmss.mp4`), YouTube Live RTMPS streaming, or both simultaneously. Audio is 48 kHz stereo 128 kbps AAC.
+Pick **Record** or **Go Live** at the top of the Go Live tab. The button, status and timer always say which one is running (*RECORDING*, *GOING LIVE…*, *LIVE*). In Go Live, **Also save a copy on this phone** records the stream at the same time.
+
+### Going live on YouTube
+- **New broadcast:** set the title, privacy and **Category** (default **Science & Technology**).
+- **Existing broadcast:** choose an upcoming or already live broadcast of your channel. Its title, privacy and category stay as they are on YouTube, and the app streams to the broadcast's own stream key.
+- The app says **LIVE** only after YouTube confirms it. *Going live…* means YouTube is still waiting for the video.
+- Ending a stream in an existing broadcast asks whether to end the broadcast on YouTube or only stop sending from this phone. The app never deletes an existing broadcast.
+- **Use a stream key instead** streams without signing in.
+- **Read live chat aloud** needs no channel ID when you are signed in. **Chat options** can still point it at another channel.
+
+### Capture
+The app captures the Android display alongside internal audio (games + Baba TTS speech) and an optional microphone track, supporting local MP4 recording (`Movies/BabaTTS/BabaTTS_yyyyMMdd_HHmmss.mp4`), YouTube Live RTMPS streaming, or both simultaneously. Audio is 48 kHz stereo 128 kbps AAC.
 
 ### Options
 - **Orientation:** **Vertical (9:16)** (`720×1280` / `1080×1920`, default) or **Horizontal (16:9)** (`1280×720` / `1920×1080`).
 - **Quality:** **720p** (3 Mbps default, 30 fps) or **1080p** (5 Mbps default, 30 fps). If the phone's encoder can't do 1080p, the app steps down to 720p and says so.
-- **Video Bitrate:** **Auto** (starts at 3 Mbps for 720p / 5 Mbps for 1080p and adapts to network congestion while streaming) or fixed presets (**2M**, **3M**, **5M**, **8M**). Note that in *Both* mode, *Auto* congestion scaling also applies to the local MP4 file.
+- **Video Bitrate:** **Auto** (starts at 3 Mbps for 720p / 5 Mbps for 1080p and adapts to network congestion while streaming) or fixed presets (**2M**, **3M**, **5M**, **8M**). Note that when saving a copy while live, *Auto* congestion scaling also applies to the local MP4 file.
 - **Frame:** *Fit* adds black bars; *Fill* crops the edges to fill the frame.
-- **Facecam (Front Camera PiP):** toggles a rounded small front-camera corner over the recorded/streamed frame (composited inside the OpenGL encode pipeline so your phone screen stays unobstructed and Fill-mode cropping never cuts off corner cameras). Supports **TL / TR / BL / BR** presets, free dragging anywhere inside the stage preview, **Small / Medium / Large** sizes, and **Mirror Selfie View** — all adjustable **live during an active stream**. If camera permission is denied or no front camera exists, the stream continues screen-only with a non-fatal warning.
+- **Facecam (Front Camera PiP):** toggles a rounded small front-camera corner over the recorded/streamed frame (composited inside the OpenGL encode pipeline so your phone screen stays unobstructed and Fill-mode cropping never cuts off corner cameras). Supports **TL / TR / BL / BR** presets, free dragging anywhere inside the stage preview, **S / M / L / XL / XXL** sizes, and **Mirror Selfie View** — all adjustable **live during an active stream**. If camera permission is denied or no front camera exists, the stream continues screen-only with a non-fatal warning.
+- **Mic volume:** 0–200% with a live level meter. Changes are heard at once, also in the middle of a stream or recording.
+- **Noise removal:** **Off**, **Standard** (the phone's own) or **Strong** ([RNNoise](https://github.com/xiph/rnnoise), runs on the phone). Can be switched while live.
 - **Auto-Duck Game Audio:** lowers game audio to 30% under TTS and comes back after.
 - **Viewers always hear TTS:** the app checks the captured audio live. If TTS isn't reaching the recording or stream (a voice app blocking capture, a phone that can't separate the audio), it stops ducking and shows a warning on the card and in the notification. Only your own overlay Mute silences TTS on purpose.
 - **Privacy** for broadcasts created by sign-in defaults to **Public**; change it on the card.
@@ -121,7 +135,7 @@ The **Record & Go Live** card captures the Android display alongside internal au
 
 ## 🔑 YouTube sign-in setup
 
-The **Record & Go Live** card supports one-tap **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and fills your YouTube Live Chat channel ID if empty).
+The **Record & Go Live** card supports one-tap **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and reads your own live chat without a channel ID).
 
 > **Note:** If you only want to use the **stream-key** option (pasting a stream key or `rtmps://` URL directly), **none of the setup below is required**.
 

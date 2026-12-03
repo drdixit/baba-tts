@@ -432,6 +432,27 @@ class CaptureConfigTest {
     }
 
     @Test
+    fun cameraSizesGrowStrictlyAndStayInsideFrameInBothOrientations() {
+        for (size in CameraPipSize.entries) {
+            assertEquals(size, CameraPipSize.fromPref(size.prefValue))
+        }
+        for ((w, h) in listOf(720 to 1280, 1280 to 720, 1080 to 1920, 1920 to 1080)) {
+            var previousWidth = 0f
+            for (size in CameraPipSize.entries) {
+                for ((x, y) in listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f)) {
+                    val rect = CaptureConfig.computeCameraPipRect(w, h, size, x, y)
+                    assertTrue(rect.leftNorm >= 0f && rect.topNorm >= 0f)
+                    assertTrue(rect.rightNorm <= 1f && rect.bottomNorm <= 1f)
+                    assertEquals(0.75f, (rect.widthNorm * w) / (rect.heightNorm * h), 0.01f)
+                }
+                val width = CaptureConfig.computeCameraPipRect(w, h, size, 0f, 0f).widthNorm
+                assertTrue("$size at ${w}x$h", width > previousWidth)
+                previousWidth = width
+            }
+        }
+    }
+
+    @Test
     fun cameraFgsTypesOrientationCropAndResolutionSelection() {
         val baseOnly = CaptureConfig.computeForegroundServiceTypes(
             sdkInt = 35,

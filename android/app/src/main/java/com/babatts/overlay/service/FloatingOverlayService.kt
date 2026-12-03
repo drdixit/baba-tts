@@ -1,5 +1,7 @@
 package com.babatts.overlay.service
 
+import com.babatts.overlay.youtube.LiveChatSession
+import com.babatts.overlay.capture.ScreenCaptureManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -97,6 +99,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         const val PREF_YT_CHANNEL_ID = "overlay_yt_channel_id"
         const val PREF_YT_RESOLVED_INPUT = "overlay_yt_resolved_input"
         const val PREF_YT_RESOLVED_CHANNEL_ID = "overlay_yt_resolved_channel_id"
+        const val PREF_YT_AUTO_CHAT_APPLIED = "overlay_yt_auto_chat_applied"
         const val PREF_YT_CHAT_MODE = "overlay_yt_chat_mode"
 
         const val FONT_SIZE_SMALL = "small"
@@ -529,6 +532,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         })
 
         isRunning = true
+        LiveChatSession.onChanged = { configureYouTubeFromPrefs() }
         applyTypography(currentFontSize, currentFontStyle, requestLayout = false)
         transitionToIdle()
         if (!prefs.getBoolean(PREF_ENABLE_YOUTUBE, false)) {
@@ -568,7 +572,19 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         val channelId = prefs.getString(PREF_YT_CHANNEL_ID, "") ?: ""
         val chatMode = prefs.getString(PREF_YT_CHAT_MODE, YouTubeMessageParser.CHAT_MODE_LIVE)
             ?: YouTubeMessageParser.CHAT_MODE_LIVE
-        youtubePoller?.configure(enabled, channelId, chatMode)
+        // A custom channel wins; otherwise read the stream this app is sending, then the
+        // signed-in channel.
+        val custom = channelId.trim()
+        if (custom.isNotEmpty()) {
+            youtubePoller?.configure(enabled, custom, chatMode)
+        } else {
+            youtubePoller?.configure(
+                enabled,
+                ScreenCaptureManager.signedInChannelId(this),
+                chatMode,
+                LiveChatSession.videoId
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -584,7 +600,8 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
                 return START_NOT_STICKY
             }
             ACTION_ENQUEUE -> {
-                val author = intent.getStringExtra(EXTRA_AUTHOR) ?: "Viewer"
+                val author = ChatMessage.normalizeAuthor(intent.getStringExtra(EXTRA_AUTHOR).orEmpty())
+                    .ifEmpty { "Viewer" }
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: "Hello Baba!"
                 val platform = intent.getStringExtra(EXTRA_PLATFORM) ?: "YouTube"
                 speechEngine.enqueue(ChatMessage(author = author, platform = platform, text = text))
@@ -1636,6 +1653,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        LiveChatSession.onChanged = null
         TtsSpeakingState.setSpeaking(false)
         isRunning = false
         isTouchActive = false

@@ -504,7 +504,9 @@ class BabaSpeechEngine(
 
     init {
         prefs.getStringSet(PREF_BANNED_AUTHORS, null)?.forEach {
-            if (it.isNotBlank()) bannedAuthors.add(it.lowercase(Locale.ROOT))
+            // Older builds stored names with YouTube's leading "@".
+            val name = ChatMessage.normalizeAuthor(it).lowercase(Locale.ROOT)
+            if (name.isNotEmpty()) bannedAuthors.add(name)
         }
         prefs.getStringSet(PREF_BANNED_AUTHOR_IDS, null)?.forEach {
             if (it.isNotBlank()) bannedAuthorIds.add(it)
@@ -703,15 +705,15 @@ class BabaSpeechEngine(
         if (cleanId.isNotEmpty() && bannedAuthorIds.contains(cleanId)) {
             return true
         }
-        val cleanName = author.trim().lowercase(Locale.ROOT)
+        val cleanName = ChatMessage.normalizeAuthor(author).lowercase(Locale.ROOT)
         return cleanName.isNotEmpty() && bannedAuthors.contains(cleanName)
     }
 
     private fun matchesBan(msg: ChatMessage, author: String, authorId: String?): Boolean {
         val targetId = authorId?.trim().orEmpty()
         if (targetId.isNotEmpty() && msg.authorId == targetId) return true
-        val targetName = author.trim()
-        return targetName.isNotEmpty() && msg.author.equals(targetName, ignoreCase = true)
+        val targetName = ChatMessage.normalizeAuthor(author)
+        return targetName.isNotEmpty() && ChatMessage.normalizeAuthor(msg.author).equals(targetName, ignoreCase = true)
     }
 
     private fun persistBans() {
@@ -782,7 +784,7 @@ class BabaSpeechEngine(
     }
 
     fun banAuthor(author: String, authorId: String? = null) {
-        val cleanName = author.trim()
+        val cleanName = ChatMessage.normalizeAuthor(author)
         if (cleanName.isNotEmpty()) {
             bannedAuthors.add(cleanName.lowercase(Locale.ROOT))
         }

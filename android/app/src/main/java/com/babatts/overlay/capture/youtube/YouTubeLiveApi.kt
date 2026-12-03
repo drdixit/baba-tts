@@ -21,13 +21,35 @@ data class YouTubeChannelInfo(
 
 data class YouTubeLiveStream(
     val id: String,
-    val rtmpsUrl: String
+    val rtmpsUrl: String,
+    /** "active" while an encoder is sending; empty when the status part wasn't requested. */
+    val streamStatus: String = ""
 )
 
 data class YouTubeBroadcast(
     val id: String,
     val title: String
 )
+
+/** A broadcast that already exists on the channel. */
+data class YouTubeBroadcastInfo(
+    val id: String,
+    val title: String,
+    val privacy: String,
+    val lifeCycleStatus: String,
+    val scheduledStartTime: String,
+    val boundStreamId: String,
+    val enableAutoStart: Boolean,
+    val monitorStreamEnabled: Boolean
+) {
+    val isLive: Boolean get() = lifeCycleStatus == "live"
+    val isOpen: Boolean get() = lifeCycleStatus.isNotEmpty() && lifeCycleStatus !in setOf("complete", "revoked")
+}
+
+/** What the app has to do next to get a broadcast on air once video is being sent. */
+enum class GoLiveStep { DONE, WAIT, START_TEST, START_LIVE, ENDED }
+
+enum class LiveProgress { LIVE, WAITING, ENDED }
 
 data class PreparedLiveBroadcast(
     val streamId: String,
@@ -72,6 +94,23 @@ class YouTubeLiveApi(
         const val DEFAULT_BASE_URL = "https://www.googleapis.com/youtube/v3"
         const val DEFAULT_STREAM_TITLE = "Baba TTS"
         const val DEFAULT_BROADCAST_TITLE = "Baba TTS Live"
+
+        /** Snippet fields videos.update erases if they are left out. */
+        private val EDITABLE_SNIPPET_FIELDS =
+            listOf("title", "description", "tags", "defaultLanguage", "defaultAudioLanguage")
+
+        /** Broadcasts with auto-start are started by YouTube; the others need explicit transitions. */
+        fun nextGoLiveStep(broadcast: YouTubeBroadcastInfo): GoLiveStep = when (broadcast.lifeCycleStatus) {
+            "live" -> GoLiveStep.DONE
+            "ready" -> when {
+                broadcast.enableAutoStart -> GoLiveStep.WAIT
+                broadcast.monitorStreamEnabled -> GoLiveStep.START_TEST
+                else -> GoLiveStep.START_LIVE
+            }
+            "testing" -> GoLiveStep.START_LIVE
+            "complete", "revoked" -> GoLiveStep.ENDED
+            else -> GoLiveStep.WAIT
+        }
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
@@ -125,12 +164,16 @@ class YouTubeLiveApi(
     }
 
     @Throws(YouTubeApiException::class)
-    fun getLiveStream(accessToken: String, streamId: String): YouTubeLiveStream? {
+    fun getLiveStream(
+        accessToken: String,
+        streamId: String,
+        includeStatus: Boolean = false
+    ): YouTubeLiveStream? {
         val cleanId = streamId.trim()
         if (cleanId.isEmpty()) return null
 
         val url = "$normalizedBaseUrl/liveStreams".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet,cdn")
+            .addQueryParameter("part", if (includeStatus) "snippet,cdn,status" else "snippet,cdn")
             .addQueryParameter("id", cleanId)
             .build()
 
@@ -245,6 +288,191 @@ class YouTubeLiveApi(
             )
         }
         return YouTubeBroadcast(id = id, title = cleanTitle)
+    }
+
+    /** Broadcasts that can still be streamed to: live ones first, then upcoming. */
+    @Throws(YouTubeApiException::class)
+    fun listOpenBroadcasts(accessToken: String): List<YouTubeBroadcastInfo> {
+        // The API accepts exactly one of mine / broadcastStatus / id, so this takes two calls.
+        return listOf("active", "upcoming")
+            .flatMap { listBroadcasts(accessToken, "broadcastStatus", it) }
+            .filter { it.isOpen }
+            .distinctBy { it.id }
+    }
+
+    @Throws(YouTubeApiException::class)
+    fun getBroadcast(accessToken: String, broadcastId: String): YouTubeBroadcastInfo? =
+        listBroadcasts(accessToken, "id", broadcastId).firstOrNull { it.id == broadcastId }
+
+    private fun listBroadcasts(accessToken: String, filter: String, value: String): List<YouTubeBroadcastInfo> {
+        val url = "$normalizedBaseUrl/liveBroadcasts".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet,status,contentDetails")
+            .addQueryParameter(filter, value)
+            .apply { if (filter != "id") addQueryParameter("maxResults", "50") }
+            .build()
+        val json = executeJson(
+            Request.Builder().url(url).header("Authorization", "Bearer $accessToken").get().build()
+        )
+        val items = json.optJSONArray("items") ?: return emptyList()
+        return (0 until items.length()).mapNotNull { i ->
+            val item = items.optJSONObject(i) ?: return@mapNotNull null
+            val id = item.optString("id", "").trim()
+            if (id.isEmpty()) return@mapNotNull null
+            val snippet = item.optJSONObject("snippet")
+            val status = item.optJSONObject("status")
+            val details = item.optJSONObject("contentDetails")
+            YouTubeBroadcastInfo(
+                id = id,
+                title = snippet?.optString("title", "").orEmpty().ifBlank { id },
+                privacy = status?.optString("privacyStatus", "").orEmpty(),
+                lifeCycleStatus = status?.optString("lifeCycleStatus", "").orEmpty(),
+                scheduledStartTime = snippet?.optString("scheduledStartTime", "").orEmpty(),
+                boundStreamId = details?.takeUnless { it.isNull("boundStreamId") }
+                    ?.optString("boundStreamId", "").orEmpty(),
+                enableAutoStart = details?.optBoolean("enableAutoStart", false) ?: false,
+                monitorStreamEnabled = details?.optJSONObject("monitorStream")
+                    ?.optBoolean("enableMonitorStream", false) ?: false
+            )
+        }
+    }
+
+    /**
+     * Sets the video category. videos.update clears every snippet field it isn't sent, so this
+     * reads the current snippet first and sends the rest back unchanged.
+     */
+    @Throws(YouTubeApiException::class)
+    fun setVideoCategory(accessToken: String, videoId: String, categoryId: String) {
+        val base = "$normalizedBaseUrl/videos".toHttpUrl()
+        val current = executeJson(
+            Request.Builder()
+                .url(
+                    base.newBuilder()
+                        .addQueryParameter("part", "snippet")
+                        .addQueryParameter("id", videoId)
+                        .build()
+                )
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+        ).optJSONArray("items")?.optJSONObject(0)?.optJSONObject("snippet")
+            ?: throw YouTubeApiException(
+                reason = YouTubeErrorReason.NOT_FOUND,
+                httpCode = 200,
+                message = "YouTube hasn't published the video details yet."
+            )
+        if (current.optString("categoryId") == categoryId) return
+
+        val snippet = JSONObject().put("categoryId", categoryId)
+        for (field in EDITABLE_SNIPPET_FIELDS) {
+            if (current.has(field)) snippet.put(field, current.get(field))
+        }
+        executeJson(
+            Request.Builder()
+                .url(base.newBuilder().addQueryParameter("part", "snippet").build())
+                .header("Authorization", "Bearer $accessToken")
+                .put(
+                    JSONObject().put("id", videoId).put("snippet", snippet)
+                        .toString().toRequestBody(JSON_MEDIA_TYPE)
+                )
+                .build()
+        )
+    }
+
+    /**
+     * Gets an existing broadcast ready to receive video. Its own stream key is used when it has
+     * one (never rebound, so OBS or Studio setups keep working); otherwise a new stream is bound.
+     */
+    @Throws(YouTubeApiException::class)
+    fun prepareExistingBroadcast(
+        initialToken: String,
+        refreshTokenSilently: (failedToken: String) -> String?,
+        broadcastId: String
+    ): PreparedLiveBroadcast = executeWithAuthRetry(initialToken, refreshTokenSilently) { token ->
+        val broadcast = getBroadcast(token, broadcastId)
+        if (broadcast == null || !broadcast.isOpen) {
+            throw YouTubeApiException(
+                reason = YouTubeErrorReason.NOT_FOUND,
+                message = "That broadcast has ended or was removed. Choose another one."
+            )
+        }
+        val bound = broadcast.boundStreamId
+        val stream = if (bound.isNotEmpty()) {
+            getLiveStream(token, bound, includeStatus = true) ?: throw YouTubeApiException(
+                reason = YouTubeErrorReason.API_ERROR,
+                message = "This broadcast uses a stream type Baba TTS can't send to. Choose another one."
+            )
+        } else {
+            insertLiveStream(token, broadcast.title.take(100)).also { bindBroadcast(token, broadcast.id, it.id) }
+        }
+        if (stream.streamStatus == "active") {
+            throw YouTubeApiException(
+                reason = YouTubeErrorReason.API_ERROR,
+                message = "Another app is already sending video to this broadcast. Stop it, wait a minute, then try again."
+            )
+        }
+        PreparedLiveBroadcast(
+            streamId = stream.id,
+            broadcastId = broadcast.id,
+            rtmpsUrl = stream.rtmpsUrl,
+            createdNewStream = bound.isEmpty()
+        )
+    }.first
+
+    /**
+     * Moves a broadcast one step closer to being on air. Call repeatedly while video is being
+     * sent. [shouldContinue] is asked right before anything is changed on YouTube.
+     */
+    @Throws(YouTubeApiException::class)
+    fun advanceToLive(
+        accessToken: String,
+        broadcastId: String,
+        shouldContinue: () -> Boolean = { true }
+    ): LiveProgress {
+        val broadcast = getBroadcast(accessToken, broadcastId) ?: return LiveProgress.WAITING
+        val target = when (nextGoLiveStep(broadcast)) {
+            GoLiveStep.DONE -> return LiveProgress.LIVE
+            GoLiveStep.ENDED -> return LiveProgress.ENDED
+            GoLiveStep.WAIT -> return LiveProgress.WAITING
+            GoLiveStep.START_TEST -> "testing"
+            GoLiveStep.START_LIVE -> "live"
+        }
+        // YouTube rejects the transition until it is receiving video.
+        val stream = getLiveStream(accessToken, broadcast.boundStreamId, includeStatus = true)
+        if (stream?.streamStatus != "active") return LiveProgress.WAITING
+        if (!shouldContinue()) return LiveProgress.WAITING
+        try {
+            transitionBroadcast(accessToken, broadcastId, target)
+        } catch (e: YouTubeApiException) {
+            if (e.apiReason != "redundantTransition") throw e
+        }
+        return LiveProgress.WAITING
+    }
+
+    /**
+     * Cleans up when a session ends. A broadcast the app created is completed if it aired and
+     * deleted if it never did. One the user picked is only completed when they asked for that
+     * ([endRequested]), and never deleted. Returns false if it isn't on air yet but may still start,
+     * so ending it has to be tried again.
+     */
+    @Throws(YouTubeApiException::class)
+    fun finishBroadcast(
+        accessToken: String,
+        broadcastId: String,
+        createdByApp: Boolean,
+        endRequested: Boolean
+    ): Boolean {
+        if (!createdByApp && !endRequested) return true
+        when (getBroadcast(accessToken, broadcastId)?.lifeCycleStatus) {
+            // Not visible to this token (or removed): that is no proof a picked one has ended.
+            null -> return createdByApp
+            "live", "liveStarting", "testing", "testStarting" ->
+                transitionBroadcast(accessToken, broadcastId, "complete")
+            "created", "ready" -> {
+                if (!createdByApp) return false
+                deleteBroadcast(accessToken, broadcastId)
+            }
+        }
+        return true
     }
 
     @Throws(YouTubeApiException::class)
@@ -408,7 +636,8 @@ class YouTubeLiveApi(
         }
         return YouTubeLiveStream(
             id = id,
-            rtmpsUrl = "${rtmpsAddress.trimEnd('/')}/$streamName"
+            rtmpsUrl = "${rtmpsAddress.trimEnd('/')}/$streamName",
+            streamStatus = item.optJSONObject("status")?.optString("streamStatus", "").orEmpty()
         )
     }
 

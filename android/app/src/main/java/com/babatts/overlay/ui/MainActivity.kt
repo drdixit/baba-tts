@@ -1,5 +1,11 @@
 package com.babatts.overlay.ui
 
+import androidx.lifecycle.Lifecycle
+import com.babatts.overlay.capture.RnNoise
+import com.babatts.overlay.capture.MicNoiseMode
+import com.babatts.overlay.capture.MicAudioControls
+import com.babatts.overlay.capture.youtube.YouTubeBroadcastInfo
+import com.babatts.overlay.capture.BroadcastCategory
 import android.Manifest
 import android.accounts.Account
 import android.content.ActivityNotFoundException
@@ -68,6 +74,7 @@ import com.babatts.overlay.youtube.YouTubeMessageParser
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -92,6 +99,11 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_YT_AWAITING_LAUNCHER = "state_yt_awaiting_launcher"
         private const val STATE_YT_PENDING_URL = "state_yt_pending_url"
         private const val STATE_YT_PENDING_BROADCAST = "state_yt_pending_broadcast"
+        private const val STATE_YT_PENDING_CREATED_BY_APP = "state_yt_pending_created_by_app"
+        private const val STATE_USE_EXISTING_BROADCAST = "state_use_existing_broadcast"
+        private const val STATE_EXISTING_BROADCAST = "state_existing_broadcast"
+        private const val STATE_USE_STREAM_KEY = "state_use_stream_key"
+        private const val STATE_CHAT_OPTIONS_EXPANDED = "state_chat_options_expanded"
         private const val STATE_AUDIO_PERM_NEEDS_SETTINGS = "state_audio_perm_needs_settings"
         private const val STATE_CAPTURE_OVERLAY_OFF_WARNING = "state_capture_overlay_off_warning"
         private const val STATE_CAPTURE_PREP_ERROR = "state_capture_prep_error"
@@ -99,6 +111,9 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_CAPTURE_ADVANCED_EXPANDED = "state_capture_advanced_expanded"
         private const val STATE_PREVIEW_THEME_INDEX = "state_preview_theme_index"
         private const val STATE_AZURE_CONFIG_EXPANDED = "state_azure_config_expanded"
+
+        /** Opened from the capture notification: ask before ending the stream. */
+        const val ACTION_CONFIRM_END_STREAM = "com.babatts.overlay.CONFIRM_END_STREAM"
 
         private const val TAB_GO_LIVE = 0
         private const val TAB_VOICE = 1
@@ -159,6 +174,8 @@ class MainActivity : AppCompatActivity() {
     private var lastLiveCameraUpdateMs = 0L
     private var cameraHasFrontHardware = false
     private var pendingLiveCameraSeq = -1L
+    /** Id of a live mic request the service has not answered yet, or 0. */
+    private var pendingMicRequestId = 0L
     /** True from Start tap until the capture service reports a state (or the flow is cancelled). */
     private var captureLaunchInFlight = false
     /** [ScreenCaptureService.statusSeq] when the service was started; -1 while permissions are pending. */
@@ -194,6 +211,15 @@ class MainActivity : AppCompatActivity() {
     private var audioPermissionNeedsSettings = false
     private var pendingYoutubeStreamUrl: String? = null
     private var pendingYoutubeBroadcastId: String? = null
+    /** Only a broadcast this app created may ever be deleted. */
+    private var pendingBroadcastCreatedByApp = false
+    private var useExistingBroadcast = false
+    private var existingBroadcastId: String? = null
+    private var existingBroadcastLabel: String? = null
+    private var existingBroadcastSharedWith: String? = null
+    private var loadingBroadcasts = false
+    private var useStreamKey = false
+    private var chatOptionsExpanded = false
     /** True while Google consent or the screen-share prompt (YouTube flow) is on screen. */
     private var ytAwaitingLauncher = false
     /** Set once a Start attempt has fallen back to re-authorization, so a 401 can't loop. */
@@ -356,7 +382,7 @@ class MainActivity : AppCompatActivity() {
         val data = result.data
         if (result.resultCode == RESULT_OK && data != null) {
             if (!ScreenCaptureManager.hasMicPermission(this)) {
-                discardPreparedBroadcast(pendingYoutubeBroadcastId)
+                discardPendingBroadcast()
                 pendingYoutubeStreamUrl = null
                 pendingYoutubeBroadcastId = null
                 preparingYoutubeBroadcast = false
@@ -373,18 +399,20 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             val mode = getSelectedCaptureMode()
+            val createdByApp = pendingBroadcastCreatedByApp
             val micEnabled = binding.switchCaptureMic.isChecked && ScreenCaptureManager.hasMicPermission(this)
             var youtubeBroadcastId: String? = null
             val streamUrl = if (mode.includesStream) {
-                if (ScreenCaptureManager.isYouTubeSignedIn(this)) {
+                if (isStreamingToSignedInChannel()) {
                     val preparedUrl = pendingYoutubeStreamUrl
                     youtubeBroadcastId = pendingYoutubeBroadcastId
                     pendingYoutubeStreamUrl = null
                     pendingYoutubeBroadcastId = null
+                    pendingBroadcastCreatedByApp = false
                     if (preparedUrl.isNullOrBlank() || youtubeBroadcastId.isNullOrBlank()) {
                         captureLaunchInFlight = false
                         preparingYoutubeBroadcast = false
-                        capturePrepErrorMessage = "YouTube broadcast details expired. Tap Start Capture again."
+                        capturePrepErrorMessage = "YouTube broadcast details expired. Tap Go Live again."
                         updateCaptureStatusUi()
                         return@registerForActivityResult
                     }
@@ -420,13 +448,19 @@ class MainActivity : AppCompatActivity() {
                 bitrate = getSelectedCaptureBitrate(),
                 duckingEnabled = binding.switchCaptureDucking.isChecked,
                 youtubeBroadcastId = youtubeBroadcastId,
+                broadcastCreatedByApp = createdByApp,
                 cameraEnabled = cameraAllowed,
                 cameraSize = getSelectedCameraSize(),
                 cameraPosX = cameraPosX,
                 cameraPosY = cameraPosY,
                 cameraMirror = binding.switchCameraMirror.isChecked
             )
-            if (!started) discardPreparedBroadcast(youtubeBroadcastId)
+            if (!started) {
+                if (createdByApp) discardPreparedBroadcast(youtubeBroadcastId)
+            } else {
+                if (createdByApp && youtubeBroadcastId != null) setCategoryDetached(youtubeBroadcastId)
+                if (shouldStartChatOverlayWith(mode)) startOverlayService()
+            }
             // Stay "in flight" until the service broadcasts its first status.
             captureLaunchInFlight = started
             captureLaunchSeq = if (started) ScreenCaptureService.statusSeq else -1L
@@ -434,7 +468,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             // Screen share was cancelled: remove the broadcast we created so it doesn't linger
             // on the channel as an unused "upcoming" stream.
-            discardPreparedBroadcast(pendingYoutubeBroadcastId)
+            discardPendingBroadcast()
             pendingYoutubeStreamUrl = null
             pendingYoutubeBroadcastId = null
             preparingYoutubeBroadcast = false
@@ -461,6 +495,7 @@ class MainActivity : AppCompatActivity() {
         ytAwaitingLauncher = state.getBoolean(STATE_YT_AWAITING_LAUNCHER, false)
         pendingYoutubeStreamUrl = state.getString(STATE_YT_PENDING_URL)
         pendingYoutubeBroadcastId = state.getString(STATE_YT_PENDING_BROADCAST)
+        pendingBroadcastCreatedByApp = state.getBoolean(STATE_YT_PENDING_CREATED_BY_APP, false)
         // A pending notification/mic permission prompt continues the flow when it returns, so the
         // flow is not interrupted in that case either.
         val permissionPromptPending = pendingCaptureFlowAfterNotification || pendingCaptureStartAfterMic
@@ -471,9 +506,14 @@ class MainActivity : AppCompatActivity() {
             preparingYoutubeBroadcast = false
             if (wasStartingCapture && captureLaunchSeq < 0) {
                 captureLaunchInFlight = false
-                capturePrepErrorMessage = "YouTube setup was interrupted. Tap Start Capture again."
+                capturePrepErrorMessage = "YouTube setup was interrupted. Tap Go Live again."
             }
         }
+    }
+
+    private fun discardPendingBroadcast() {
+        if (pendingBroadcastCreatedByApp) discardPreparedBroadcast(pendingYoutubeBroadcastId)
+        pendingBroadcastCreatedByApp = false
     }
 
     /** Best-effort delete of a prepared broadcast that will never be streamed to. */
@@ -491,7 +531,7 @@ class MainActivity : AppCompatActivity() {
         val api = youTubeLiveApi
         Thread({
             try {
-                val token = knownToken ?: YouTubeAuthHelper.authorizeSilentlyBlocking(appContext)
+                val token = knownToken ?: YouTubeAuthHelper.tokenForSessionBlocking(appContext)
                 if (!token.isNullOrBlank()) {
                     api.executeWithAuthRetry(
                         initialToken = token,
@@ -520,6 +560,14 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_YT_AWAITING_LAUNCHER, ytAwaitingLauncher)
         outState.putString(STATE_YT_PENDING_URL, pendingYoutubeStreamUrl)
         outState.putString(STATE_YT_PENDING_BROADCAST, pendingYoutubeBroadcastId)
+        outState.putBoolean(STATE_YT_PENDING_CREATED_BY_APP, pendingBroadcastCreatedByApp)
+        outState.putBoolean(STATE_USE_EXISTING_BROADCAST, useExistingBroadcast)
+        outState.putStringArray(
+            STATE_EXISTING_BROADCAST,
+            arrayOf(existingBroadcastId, existingBroadcastLabel, existingBroadcastSharedWith)
+        )
+        outState.putBoolean(STATE_USE_STREAM_KEY, useStreamKey)
+        outState.putBoolean(STATE_CHAT_OPTIONS_EXPANDED, chatOptionsExpanded)
         outState.putBoolean(STATE_AUDIO_PERM_NEEDS_SETTINGS, audioPermissionNeedsSettings)
         outState.putString(STATE_CAPTURE_OVERLAY_OFF_WARNING, captureOverlayOffWarning)
         outState.putString(STATE_CAPTURE_PREP_ERROR, capturePrepErrorMessage)
@@ -544,6 +592,14 @@ class MainActivity : AppCompatActivity() {
             pendingCaptureFlowAfterNotification = it.getBoolean(STATE_PENDING_CAPTURE_AFTER_NOTIF, false)
             captureLaunchInFlight = it.getBoolean(STATE_CAPTURE_IN_FLIGHT, false)
             captureLaunchSeq = it.getLong(STATE_CAPTURE_LAUNCH_SEQ, -1L)
+            useExistingBroadcast = it.getBoolean(STATE_USE_EXISTING_BROADCAST, false)
+            it.getStringArray(STATE_EXISTING_BROADCAST)?.let { saved ->
+                existingBroadcastId = saved.getOrNull(0)
+                existingBroadcastLabel = saved.getOrNull(1)
+                existingBroadcastSharedWith = saved.getOrNull(2)
+            }
+            useStreamKey = it.getBoolean(STATE_USE_STREAM_KEY, false)
+            chatOptionsExpanded = it.getBoolean(STATE_CHAT_OPTIONS_EXPANDED, false)
             audioPermissionNeedsSettings = it.getBoolean(STATE_AUDIO_PERM_NEEDS_SETTINGS, false)
             captureOverlayOffWarning = it.getString(STATE_CAPTURE_OVERLAY_OFF_WARNING)
             capturePrepErrorMessage = it.getString(STATE_CAPTURE_PREP_ERROR)
@@ -557,8 +613,11 @@ class MainActivity : AppCompatActivity() {
                 captureOverlayOffWarning = null
                 // A broadcast prepared before the process died will never be used; delete it so
                 // it doesn't sit on the channel as an "upcoming" stream.
-                it.getString(STATE_YT_PENDING_BROADCAST)?.takeIf { id -> id.isNotBlank() }?.let { id ->
-                    deleteBroadcastDetached(applicationContext, id)
+                // Never one the user picked: missing state means "not created by the app".
+                if (it.getBoolean(STATE_YT_PENDING_CREATED_BY_APP, false)) {
+                    it.getString(STATE_YT_PENDING_BROADCAST)?.takeIf { id -> id.isNotBlank() }?.let { id ->
+                        deleteBroadcastDetached(applicationContext, id)
+                    }
                 }
             } else {
                 restoreYouTubeFlowState(it)
@@ -578,6 +637,11 @@ class MainActivity : AppCompatActivity() {
         updateOverlayPreviewPlacement(resources.configuration)
         prefs = getSharedPreferences(FloatingOverlayService.PREFS_NAME, Context.MODE_PRIVATE)
         migrateLegacySettingsIfNeeded()
+        migrateChatChannel()
+        if (savedInstanceState == null) {
+            useStreamKey = !ScreenCaptureManager.isYouTubeSignedIn(this) &&
+                ScreenCaptureManager.loadStreamKey(this).isNotBlank()
+        }
 
         setupLivePreviewCard()
         loadSavedConfig()
@@ -585,6 +649,43 @@ class MainActivity : AppCompatActivity() {
         setupBottomNavigation()
         applyCaptureAdvancedVisibility()
         applyAzureConfigVisibility()
+        if (savedInstanceState == null) handleConfirmEndIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleConfirmEndIntent(intent)
+    }
+
+    private fun handleConfirmEndIntent(intent: Intent?) {
+        if (intent?.action != ACTION_CONFIRM_END_STREAM) return
+        intent.action = Intent.ACTION_MAIN
+        selectTab(TAB_GO_LIVE)
+        if (isCaptureActive()) confirmStop()
+    }
+
+    private fun isCaptureActive(): Boolean =
+        ScreenCaptureService.isRunning || ScreenCaptureService.statusFlow.value.state.isActive
+
+    /** Chat used to need a channel ID even when signed in; the signed-in channel is now implicit. */
+    private fun migrateChatChannel() {
+        val own = ScreenCaptureManager.signedInChannelId(this)
+        if (own.isEmpty()) return
+        val editor = prefs.edit()
+        if (prefs.getString(FloatingOverlayService.PREF_YT_CHANNEL_ID, "") == own) clearChatChannel(editor)
+        // Once: earlier versions stored "off" just because no channel ID had been typed.
+        if (!prefs.getBoolean(FloatingOverlayService.PREF_YT_AUTO_CHAT_APPLIED, false)) {
+            editor.putBoolean(FloatingOverlayService.PREF_YT_AUTO_CHAT_APPLIED, true)
+            editor.putBoolean(FloatingOverlayService.PREF_ENABLE_YOUTUBE, true)
+        }
+        editor.apply()
+    }
+
+    private fun clearChatChannel(editor: SharedPreferences.Editor) {
+        editor.putString(FloatingOverlayService.PREF_YT_CHANNEL_ID, "")
+            .remove(FloatingOverlayService.PREF_YT_RESOLVED_INPUT)
+            .remove(FloatingOverlayService.PREF_YT_RESOLVED_CHANNEL_ID)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -616,6 +717,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateMicControlsUi()
         if (ScreenCaptureManager.hasMicPermission(this)) {
             audioPermissionNeedsSettings = false
             if (capturePrepErrorMessage == getString(R.string.capture_error_audio_permission)) {
@@ -644,6 +746,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        micMeterRunning = false
+        mainHandler.removeCallbacks(micMeterTick)
         if (isYoutubeReceiverRegistered) {
             unregisterReceiver(youtubeStatusReceiver)
             isYoutubeReceiverRegistered = false
@@ -656,6 +760,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopDialog?.dismiss()
+        stopDialog = null
         super.onDestroy()
         lookupSeq.incrementAndGet()
         activeLookupCall.getAndSet(null)?.cancel()
@@ -803,6 +909,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCaptureStreamKeyError(reason: String) {
         selectTab(TAB_GO_LIVE)
+        useStreamKey = true
+        updateCaptureYouTubeUi()
         binding.inputLayoutCaptureStreamKey.error = reason
         binding.editCaptureStreamKey.requestFocus()
         scrollViewIntoScrollContainer(binding.scrollTabLive, binding.inputLayoutCaptureStreamKey)
@@ -896,7 +1004,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateHeaderSubtitle() {
-        val hud = if (FloatingOverlayService.isRunning) "HUD Live" else "HUD Off"
+        val hud = if (FloatingOverlayService.isRunning) "HUD On" else "HUD Off"
         val capture = if (!ScreenCaptureManager.isSupportedApi()) {
             getString(R.string.capture_pill_unsupported)
         } else {
@@ -904,12 +1012,14 @@ class MainActivity : AppCompatActivity() {
             val serviceActive = ScreenCaptureService.isRunning || status.state.isActive
             when {
                 captureLaunchInFlight && !serviceActive -> getString(R.string.capture_pill_preparing)
-                status.state == CaptureState.LIVE -> getString(R.string.capture_pill_live)
-                status.state == CaptureState.RECORDING -> "Rec Active"
+                status.state == CaptureState.LIVE -> getString(
+                    if (status.youtubeBroadcast) R.string.capture_pill_live else R.string.capture_pill_streaming
+                )
+                status.state == CaptureState.RECORDING -> getString(R.string.capture_pill_recording)
                 status.state == CaptureState.PREPARING -> getString(R.string.capture_pill_preparing)
                 status.state == CaptureState.RECONNECTING -> getString(R.string.capture_pill_reconnecting)
                 !serviceActive && status.state == CaptureState.ERROR -> "Capture Error"
-                else -> "Stream Off"
+                else -> "Not live"
             }
         }
         binding.textHeaderSubtitle.text = "$hud · $capture"
@@ -1457,6 +1567,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnYtMore.setOnClickListener {
+            chatOptionsExpanded = !chatOptionsExpanded
+            updateYouTubeStatusUi()
+        }
+
+        binding.btnYtUseMine.setOnClickListener {
+            hideKeyboard(binding.editYtChannelId)
+            binding.editYtChannelId.setText("")
+            applyYouTubeSettings(
+                enable = binding.switchYoutubeEnabled.isChecked,
+                startServiceIfStopped = false,
+                showToast = false
+            )
+        }
+
         binding.btnApplyYoutube.setOnClickListener {
             applyYouTubeSettings(enable = true, startServiceIfStopped = true, showToast = true)
         }
@@ -1568,6 +1693,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 editor.apply()
             }
+        } else if (channelInput.isEmpty() && ScreenCaptureManager.isYouTubeSignedIn(this)) {
+            prefs.edit().also { clearChatChannel(it) }.apply()
         }
     }
 
@@ -1645,7 +1772,9 @@ class MainActivity : AppCompatActivity() {
         binding.inputLayoutYtChannel.error = null
         standaloneLookupError = null
 
-        if (channelInput.isEmpty()) {
+        // Empty means "my channel" when signed in.
+        val usesOwnChannel = channelInput.isEmpty() && ScreenCaptureManager.isYouTubeSignedIn(this)
+        if (channelInput.isEmpty() && !usesOwnChannel) {
             cancelStandaloneChannelLookup()
             isUpdatingYouTubeUi = true
             binding.switchYoutubeEnabled.isChecked = false
@@ -1684,11 +1813,14 @@ class MainActivity : AppCompatActivity() {
             .putString(FloatingOverlayService.PREF_YT_CHANNEL_ID, channelInput)
             .putString(FloatingOverlayService.PREF_YT_CHAT_MODE, chatMode)
 
-        val isCanonical = YouTubeMessageParser.isCanonicalChannelId(channelInput)
+        val isCanonical = usesOwnChannel || YouTubeMessageParser.isCanonicalChannelId(channelInput)
         val alreadyResolved = prefs.getString(FloatingOverlayService.PREF_YT_RESOLVED_INPUT, "") == channelInput &&
             !prefs.getString(FloatingOverlayService.PREF_YT_RESOLVED_CHANNEL_ID, "").isNullOrEmpty()
 
-        if (isCanonical) {
+        if (usesOwnChannel) {
+            cancelStandaloneChannelLookup()
+            clearChatChannel(editor)
+        } else if (isCanonical) {
             cancelStandaloneChannelLookup()
             editor.putString(FloatingOverlayService.PREF_YT_RESOLVED_INPUT, channelInput)
             editor.putString(FloatingOverlayService.PREF_YT_RESOLVED_CHANNEL_ID, channelInput)
@@ -1742,11 +1874,24 @@ class MainActivity : AppCompatActivity() {
         val rawStatus = FloatingOverlayService.youtubeStatus
         val savedInput = prefs.getString(FloatingOverlayService.PREF_YT_CHANNEL_ID, "") ?: ""
         val currentFieldText = binding.editYtChannelId.text?.toString()?.trim().orEmpty()
-        val effectiveInput = currentFieldText.ifEmpty { savedInput }
+        val ownChannelId = ScreenCaptureManager.signedInChannelId(this)
+        val signedIn = ownChannelId.isNotEmpty()
+        val activeInput = savedInput.ifEmpty { ownChannelId }
+        val effectiveInput = currentFieldText.ifEmpty { activeInput }
+        val usesOwn = signedIn && savedInput.isEmpty() && currentFieldText.isEmpty()
+        binding.btnYtMore.visibility = if (signedIn) View.VISIBLE else View.GONE
+        val showDetails = !signedIn || chatOptionsExpanded || !usesOwn
+        binding.ytChatDetails.visibility = if (showDetails) View.VISIBLE else View.GONE
+        binding.btnYtMore.text = getString(if (showDetails) R.string.btn_yt_less else R.string.btn_yt_more)
+        if (signedIn && !usesOwn) binding.btnYtMore.visibility = View.GONE
+        binding.btnYtUseMine.visibility = if (signedIn && !usesOwn) View.VISIBLE else View.GONE
+        binding.inputLayoutYtChannel.hint = getString(
+            if (signedIn) R.string.label_yt_channel else R.string.yt_channel_label_signed_out
+        )
         val savedResolvedInput = prefs.getString(FloatingOverlayService.PREF_YT_RESOLVED_INPUT, "") ?: ""
         val savedResolvedId = prefs.getString(FloatingOverlayService.PREF_YT_RESOLVED_CHANNEL_ID, "") ?: ""
 
-        val status = if (rawStatus.channelInput == null || rawStatus.channelInput == savedInput) {
+        val status = if (rawStatus.channelInput == null || rawStatus.channelInput == activeInput) {
             rawStatus
         } else {
             null
@@ -1804,14 +1949,21 @@ class MainActivity : AppCompatActivity() {
             statusText = getString(R.string.youtube_status_off)
             pillBgColor = R.color.baba_surface_inset
             pillTextColor = R.color.baba_text_secondary
+        } else if (!running && effectiveInput.isBlank() && ScreenCaptureManager.signedInChannelId(this).isBlank()) {
+            pillText = getString(R.string.youtube_pill_error)
+            statusText = getString(R.string.yt_needs_channel)
+            pillBgColor = R.color.baba_surface_inset
+            pillTextColor = R.color.baba_text_secondary
         } else if (!running) {
-            pillText = getString(R.string.youtube_pill_off)
-            statusText = "Saved — start Floating Overlay to connect"
+            pillText = getString(R.string.youtube_pill_ready)
+            statusText = getString(
+                if (hasOverlayPermission()) R.string.yt_needs_hud else R.string.yt_needs_permission
+            )
             pillBgColor = R.color.baba_accent_soft
             pillTextColor = R.color.baba_accent_text
         } else if (status == null) {
             pillText = getString(R.string.youtube_pill_connecting)
-            statusText = "Connecting to $savedInput…"
+            statusText = "Connecting…"
             pillBgColor = R.color.baba_accent_soft
             pillTextColor = R.color.baba_accent_text
         } else {
@@ -1852,7 +2004,12 @@ class MainActivity : AppCompatActivity() {
         binding.pillYtStatus.text = pillText
         binding.pillYtStatus.setTextColor(ContextCompat.getColor(this, pillTextColor))
         binding.pillYtStatus.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, pillBgColor))
-        binding.textYtStatus.text = statusText
+        val ownTitle = ScreenCaptureManager.loadYouTubeChannelTitle(this).ifBlank { ownChannelId }
+        binding.textYtStatus.text = if (usesOwn && enabled) {
+            getString(R.string.yt_reading_own, ownTitle) + "\n" + statusText
+        } else {
+            statusText
+        }
     }
 
     private fun broadcastConfigUpdate(includeAzureFields: Boolean) {
@@ -2020,14 +2177,19 @@ class MainActivity : AppCompatActivity() {
         val savedCameraMirror = ScreenCaptureManager.loadCameraMirror(this)
 
         TtsStreamAudioBus.setStreamVolumePercent(savedStreamTtsVolume)
+        ScreenCaptureManager.applySavedMicAudio(this)
 
         isUpdatingCaptureUi = true
         val modeBtnId = when (savedMode) {
             CaptureMode.LIVE -> R.id.btn_capture_mode_live
-            CaptureMode.BOTH -> R.id.btn_capture_mode_both
+            CaptureMode.BOTH -> R.id.btn_capture_mode_live
             CaptureMode.RECORD -> R.id.btn_capture_mode_record
         }
         binding.toggleCaptureMode.check(modeBtnId)
+        binding.switchSaveCopy.isChecked = ScreenCaptureManager.loadSaveCopy(this)
+        binding.toggleBroadcastSource.check(
+            if (useExistingBroadcast) R.id.btn_broadcast_existing else R.id.btn_broadcast_new
+        )
         binding.toggleCaptureFrame.check(
             if (ScreenCaptureManager.loadFrameFit(this) == FrameFit.FILL) {
                 R.id.btn_capture_frame_fill
@@ -2064,6 +2226,15 @@ class MainActivity : AppCompatActivity() {
         }
         binding.toggleCapturePrivacy.check(privacyBtnId)
         binding.switchCaptureMic.isChecked = savedMic
+        binding.sliderMicVolume.value = MicAudioControls.volumePercent.toFloat()
+        binding.toggleMicNoise.check(
+            when (MicAudioControls.noiseMode) {
+                MicNoiseMode.OFF -> R.id.btn_mic_noise_off
+                MicNoiseMode.STANDARD -> R.id.btn_mic_noise_standard
+                MicNoiseMode.STRONG -> R.id.btn_mic_noise_strong
+            }
+        )
+        updateMicControlsUi()
         binding.switchCaptureDucking.isChecked = savedDucking
         binding.sliderStreamTtsVolume.value = savedStreamTtsVolume.toFloat()
         binding.textStreamTtsVolumeValue.text =
@@ -2071,6 +2242,8 @@ class MainActivity : AppCompatActivity() {
         binding.switchCaptureCamera.isChecked = savedCameraEnabled
         val cameraSizeBtnId = when (savedCameraSize) {
             CameraPipSize.SMALL -> R.id.btn_camera_size_small
+            CameraPipSize.EXTRA_LARGE -> R.id.btn_camera_size_extra_large
+            CameraPipSize.HUGE -> R.id.btn_camera_size_huge
             CameraPipSize.LARGE -> R.id.btn_camera_size_large
             CameraPipSize.MEDIUM -> R.id.btn_camera_size_medium
         }
@@ -2083,7 +2256,7 @@ class MainActivity : AppCompatActivity() {
             binding.toggleCaptureMode.alpha = 0.55f
             binding.btnCaptureModeRecord.isEnabled = false
             binding.btnCaptureModeLive.isEnabled = false
-            binding.btnCaptureModeBoth.isEnabled = false
+            binding.switchSaveCopy.isEnabled = false
             binding.toggleCaptureFrame.isEnabled = false
             binding.toggleCaptureFrame.alpha = 0.55f
             binding.btnCaptureFrameFit.isEnabled = false
@@ -2140,19 +2313,54 @@ class MainActivity : AppCompatActivity() {
             applyCaptureAdvancedVisibility()
         }
 
-        binding.toggleCaptureMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+        binding.toggleCaptureMode.addOnButtonCheckedListener { _, _, isChecked ->
             if (!isChecked || isUpdatingCaptureUi) return@addOnButtonCheckedListener
-            val mode = when (checkedId) {
-                R.id.btn_capture_mode_live -> CaptureMode.LIVE
-                R.id.btn_capture_mode_both -> CaptureMode.BOTH
-                else -> CaptureMode.RECORD
-            }
-            ScreenCaptureManager.saveMode(this, mode)
+            ScreenCaptureManager.saveMode(this, getSelectedCaptureMode())
             binding.inputLayoutCaptureStreamKey.error = null
             if (!audioPermissionNeedsSettings || ScreenCaptureManager.hasMicPermission(this)) {
                 capturePrepErrorMessage = null
             }
             updateCaptureBitrateUi()
+            updateCaptureYouTubeUi()
+            updateCaptureStatusUi()
+        }
+
+        binding.switchSaveCopy.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
+            ScreenCaptureManager.saveSaveCopy(this, isChecked)
+            ScreenCaptureManager.saveMode(this, getSelectedCaptureMode())
+        }
+
+        binding.toggleBroadcastSource.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || isUpdatingCaptureUi) return@addOnButtonCheckedListener
+            useExistingBroadcast = checkedId == R.id.btn_broadcast_existing
+            capturePrepErrorMessage = null
+            updateCaptureYouTubeUi()
+            updateCaptureStatusUi()
+            if (useExistingBroadcast && existingBroadcastId == null) pickExistingBroadcast()
+        }
+
+        binding.btnPickBroadcast.setOnClickListener { pickExistingBroadcast() }
+
+        binding.btnBroadcastCategory.setOnClickListener {
+            val categories = BroadcastCategory.entries
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.label_broadcast_category)
+                .setSingleChoiceItems(
+                    categories.map { it.label }.toTypedArray(),
+                    categories.indexOf(ScreenCaptureManager.loadBroadcastCategory(this))
+                ) { dialog, which ->
+                    ScreenCaptureManager.saveBroadcastCategory(this, categories[which])
+                    updateCaptureYouTubeUi()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
+        binding.btnCaptureKeyToggle.setOnClickListener {
+            useStreamKey = !useStreamKey
+            capturePrepErrorMessage = null
             updateCaptureYouTubeUi()
             updateCaptureStatusUi()
         }
@@ -2198,6 +2406,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnCaptureYtSwitch.setOnClickListener {
+            if (ytAuthInFlight || captureLaunchInFlight) return@setOnClickListener
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.btn_yt_switch_channel)
+                .setMessage(R.string.yt_switch_channel_message)
+                .setPositiveButton(R.string.yt_switch_choose_account) { _, _ -> startYouTubeSignIn() }
+                .setNeutralButton(R.string.yt_switch_use_key) { _, _ ->
+                    useStreamKey = true
+                    signOutYouTube()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
         binding.editCaptureBroadcastTitle.doAfterTextChanged {
             if (!isUpdatingCaptureUi) {
                 ScreenCaptureManager.saveBroadcastTitle(this, it?.toString().orEmpty())
@@ -2216,6 +2438,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.textLicences.setOnClickListener { showLicences() }
         binding.switchCaptureMic.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
             if (isChecked && !ScreenCaptureManager.hasMicPermission(this)) {
@@ -2224,8 +2447,44 @@ class MainActivity : AppCompatActivity() {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             } else {
                 ScreenCaptureManager.saveMicEnabled(this, isChecked)
+                if (ScreenCaptureService.isRunning) {
+                    pendingMicRequestId = android.os.SystemClock.elapsedRealtimeNanos()
+                    ScreenCaptureManager.updateMicEnabled(this, isChecked, pendingMicRequestId)
+                }
             }
             updateCaptureAdvancedSummary()
+            updateMicControlsUi()
+        }
+
+        // Volume and noise removal apply to a running stream or recording right away.
+        binding.sliderMicVolume.addOnChangeListener { _, value, _ ->
+            if (!isUpdatingCaptureUi) {
+                MicAudioControls.setVolumePercent(value.roundToInt())
+                if (!isMicSliderTracking) ScreenCaptureManager.saveMicVolume(this, value.roundToInt())
+            }
+            updateMicControlsUi()
+        }
+        binding.sliderMicVolume.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(slider: Slider) {
+                isMicSliderTracking = true
+            }
+
+            override fun onStopTrackingTouch(slider: Slider) {
+                isMicSliderTracking = false
+                ScreenCaptureManager.saveMicVolume(this@MainActivity, slider.value.roundToInt())
+            }
+        })
+        binding.toggleMicNoise.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || isUpdatingCaptureUi) return@addOnButtonCheckedListener
+            ScreenCaptureManager.saveMicNoiseMode(
+                this,
+                when (checkedId) {
+                    R.id.btn_mic_noise_off -> MicNoiseMode.OFF
+                    R.id.btn_mic_noise_strong -> MicNoiseMode.STRONG
+                    else -> MicNoiseMode.STANDARD
+                }
+            )
+            updateMicControlsUi()
         }
 
         binding.switchCaptureDucking.setOnCheckedChangeListener { _, isChecked ->
@@ -2331,14 +2590,22 @@ class MainActivity : AppCompatActivity() {
             if (captureLaunchInFlight || ytAuthInFlight) return@setOnClickListener
             val currentStatus = ScreenCaptureService.statusFlow.value
             if (ScreenCaptureService.isRunning || currentStatus.state.isActive) {
-                ScreenCaptureManager.stopCapture(this)
+                confirmStop()
                 return@setOnClickListener
             }
 
             capturePrepErrorMessage = null
             val mode = getSelectedCaptureMode()
             ScreenCaptureManager.saveMode(this, mode)
-            val signedIn = ScreenCaptureManager.isYouTubeSignedIn(this)
+            if (needsSignInFirst(mode)) {
+                startYouTubeSignIn()
+                return@setOnClickListener
+            }
+            val signedIn = isStreamingToSignedInChannel()
+            if (mode.includesStream && signedIn && useExistingBroadcast && existingBroadcastId == null) {
+                pickExistingBroadcast()
+                return@setOnClickListener
+            }
 
             if (mode.includesStream) {
                 if (signedIn) {
@@ -2382,6 +2649,195 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isStreamingToSignedInChannel(): Boolean = ScreenCaptureManager.isYouTubeSignedIn(this)
+
+    private fun needsSignInFirst(mode: CaptureMode): Boolean =
+        mode.includesStream && !useStreamKey && !ScreenCaptureManager.isYouTubeSignedIn(this)
+
+    /** Going live with "Read live chat aloud" on brings up the HUD, so nothing else has to be started. */
+    private fun shouldStartChatOverlayWith(mode: CaptureMode): Boolean =
+        mode.includesStream &&
+            !FloatingOverlayService.isRunning &&
+            hasOverlayPermission() &&
+            prefs.getBoolean(FloatingOverlayService.PREF_ENABLE_YOUTUBE, false)
+
+    private var stopDialog: androidx.appcompat.app.AlertDialog? = null
+
+    /** Recordings stop at once; ending a stream is confirmed because viewers see it. */
+    private fun confirmStop() {
+        val status = ScreenCaptureService.statusFlow.value
+        if (status.mode?.includesStream != true) {
+            ScreenCaptureManager.stopCapture(this)
+            return
+        }
+        val builder = MaterialAlertDialogBuilder(this).setTitle(R.string.end_stream_title)
+        if (status.youtubeBroadcast && !status.broadcastCreatedByApp) {
+            builder.setMessage(R.string.end_stream_existing_message)
+                .setPositiveButton(R.string.end_stream_end_broadcast) { _, _ ->
+                    // It's over on YouTube, so it can't be chosen again.
+                    clearExistingBroadcast()
+                    ScreenCaptureManager.stopCapture(this, endBroadcast = true)
+                    updateCaptureYouTubeUi()
+                }
+                .setNeutralButton(R.string.end_stream_stop_sending) { _, _ -> ScreenCaptureManager.stopCapture(this) }
+                .setNegativeButton(android.R.string.cancel, null)
+        } else {
+            builder.setMessage(
+                if (status.youtubeBroadcast) R.string.end_stream_new_message else R.string.end_stream_key_message
+            )
+                .setPositiveButton(R.string.btn_end_stream) { _, _ -> ScreenCaptureManager.stopCapture(this) }
+                .setNegativeButton(R.string.end_stream_keep, null)
+        }
+        stopDialog?.dismiss()
+        stopDialog = builder.show()
+    }
+
+    private fun pickExistingBroadcast() {
+        if (loadingBroadcasts || captureLaunchInFlight || ytAuthInFlight) return
+        loadingBroadcasts = true
+        ytAuthErrorMessage = null
+        updateCaptureYouTubeUi()
+        val channelId = ScreenCaptureManager.loadYouTubeChannelId(this)
+        fun finish(result: List<YouTubeBroadcastInfo>?, token: String?, error: String?) {
+            mainHandler.post {
+                loadingBroadcasts = false
+                if (isFinishing || isDestroyed) return@post
+                // The account may have been switched while this was loading.
+                val sameChannel = ScreenCaptureManager.signedInChannelId(this) == channelId
+                if (sameChannel) {
+                    token?.let { ytAccessToken = it }
+                    ytAuthErrorMessage = error
+                }
+                updateCaptureYouTubeUi()
+                if (sameChannel && result != null && useExistingBroadcast && !isCaptureActive() && !captureLaunchInFlight) {
+                    showBroadcastPicker(result)
+                }
+            }
+        }
+        try {
+            youtubeApiExecutor.execute {
+                try {
+                    val token = ytAccessToken ?: YouTubeAuthHelper.tokenForSessionBlocking(applicationContext)
+                    if (token.isNullOrBlank()) {
+                        finish(null, null, "Google sign-in expired. Tap Switch and sign in again.")
+                        return@execute
+                    }
+                    val (list, freshToken) = youTubeLiveApi.executeWithAuthRetry(
+                        initialToken = token,
+                        refreshTokenSilently = { failed ->
+                            YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                        }
+                    ) { t -> youTubeLiveApi.listOpenBroadcasts(t) }
+                    finish(list, freshToken, null)
+                } catch (e: Exception) {
+                    val unauthorized = (e as? YouTubeApiException)?.reason == YouTubeErrorReason.UNAUTHORIZED
+                    if (unauthorized) ytAccessToken = null
+                    finish(
+                        null,
+                        null,
+                        if (unauthorized) "Google sign-in expired. Tap Switch and sign in again."
+                        else (e as? YouTubeApiException)?.message ?: "Unable to load your broadcasts."
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            loadingBroadcasts = false
+            updateCaptureYouTubeUi()
+        }
+    }
+
+    private fun showBroadcastPicker(broadcasts: List<YouTubeBroadcastInfo>) {
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.btn_pick_broadcast)
+            .setNegativeButton(android.R.string.cancel, null)
+        if (broadcasts.isEmpty()) {
+            clearExistingBroadcast()
+            updateCaptureYouTubeUi()
+            updateCaptureStatusUi()
+            dialog.setMessage(R.string.broadcast_none).show()
+            return
+        }
+        val rows = broadcasts.map { getString(R.string.broadcast_row, it.title, describeBroadcast(it)) }
+        dialog.setSingleChoiceItems(
+            rows.toTypedArray(),
+            broadcasts.indexOfFirst { it.id == existingBroadcastId }
+        ) { d, which ->
+            val picked = broadcasts[which]
+            existingBroadcastId = picked.id
+            existingBroadcastLabel = rows[which]
+            existingBroadcastSharedWith = broadcasts
+                .filter {
+                    it.id != picked.id && it.enableAutoStart && !it.isLive &&
+                        picked.boundStreamId.isNotEmpty() && it.boundStreamId == picked.boundStreamId
+                }
+                .joinToString { it.title }
+                .ifEmpty { null }
+            capturePrepErrorMessage = null
+            d.dismiss()
+            updateCaptureYouTubeUi()
+            updateCaptureStatusUi()
+        }.show()
+    }
+
+    private fun describeBroadcast(broadcast: YouTubeBroadcastInfo): String {
+        val state = if (broadcast.isLive) {
+            getString(R.string.broadcast_state_live)
+        } else {
+            val time = try {
+                java.time.Instant.parse(broadcast.scheduledStartTime)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .format(
+                        java.time.format.DateTimeFormatter.ofLocalizedDateTime(
+                            java.time.format.FormatStyle.MEDIUM,
+                            java.time.format.FormatStyle.SHORT
+                        )
+                    )
+            } catch (_: Exception) {
+                null
+            }
+            if (time != null) getString(R.string.broadcast_state_scheduled, time)
+            else getString(R.string.broadcast_state_upcoming)
+        }
+        val privacy = broadcast.privacy.replaceFirstChar { it.uppercase() }
+        return if (privacy.isEmpty()) state else "$state · $privacy"
+    }
+
+    private fun clearExistingBroadcast() {
+        existingBroadcastId = null
+        existingBroadcastLabel = null
+        existingBroadcastSharedWith = null
+    }
+
+    /** Never blocks or fails the stream: the category is set in the background. */
+    private fun setCategoryDetached(broadcastId: String) {
+        val category = ScreenCaptureManager.loadBroadcastCategory(this)
+        val appContext = applicationContext
+        val api = youTubeLiveApi
+        Thread({
+            for (attempt in 0..2) {
+                try {
+                    // A new broadcast's video can take a moment to appear.
+                    if (attempt > 0) Thread.sleep(3_000L)
+                    val token = YouTubeAuthHelper.tokenForSessionBlocking(appContext) ?: continue
+                    api.executeWithAuthRetry(
+                        initialToken = token,
+                        refreshTokenSilently = { failed ->
+                            YouTubeAuthHelper.authorizeSilentlyBlocking(appContext, failed)
+                        }
+                    ) { t -> api.setVideoCategory(t, broadcastId, category.id) }
+                    return@Thread
+                } catch (e: Exception) {
+                    android.util.Log.w("MainActivity", "Unable to set the YouTube category", e)
+                }
+            }
+            Handler(Looper.getMainLooper()).post {
+                // Already stopped: a new broadcast that never aired is gone.
+                if (!ScreenCaptureService.isRunning) return@post
+                Toast.makeText(appContext, R.string.category_failed, Toast.LENGTH_LONG).show()
+            }
+        }, "yt-category").start()
+    }
+
     private fun continueCaptureFlowAfterNotification() {
         // Internal audio capture (AudioPlaybackCapture) needs RECORD_AUDIO even with the mic off.
         if (!ScreenCaptureManager.hasMicPermission(this)) {
@@ -2395,8 +2851,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun getSelectedCaptureMode(): CaptureMode {
         return when (binding.toggleCaptureMode.checkedButtonId) {
-            R.id.btn_capture_mode_live -> CaptureMode.LIVE
-            R.id.btn_capture_mode_both -> CaptureMode.BOTH
+            R.id.btn_capture_mode_live ->
+                if (binding.switchSaveCopy.isChecked) CaptureMode.BOTH else CaptureMode.LIVE
             else -> CaptureMode.RECORD
         }
     }
@@ -2447,6 +2903,8 @@ class MainActivity : AppCompatActivity() {
         return when (binding.toggleCameraSize.checkedButtonId) {
             R.id.btn_camera_size_small -> CameraPipSize.SMALL
             R.id.btn_camera_size_large -> CameraPipSize.LARGE
+            R.id.btn_camera_size_extra_large -> CameraPipSize.EXTRA_LARGE
+            R.id.btn_camera_size_huge -> CameraPipSize.HUGE
             else -> CameraPipSize.MEDIUM
         }
     }
@@ -2544,7 +3002,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchProjectionPromptIntent() {
-        captureOverlayOffWarning = if (!FloatingOverlayService.isRunning) {
+        captureOverlayOffWarning = if (
+            getSelectedCaptureMode().includesStream &&
+            !FloatingOverlayService.isRunning && !shouldStartChatOverlayWith(getSelectedCaptureMode())
+        ) {
             getString(R.string.capture_warning_overlay_off).also { msg ->
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             }
@@ -2561,20 +3022,44 @@ class MainActivity : AppCompatActivity() {
         ytAuthPendingPurpose = YtAuthPurpose.SIGN_IN
         updateCaptureYouTubeUi()
         updateCaptureStatusUi()
-        requestYouTubeAuthorization(YtAuthPurpose.SIGN_IN)
+        val knownToken = ytAccessToken
+        ytAccessToken = null
+        if (!ScreenCaptureManager.isYouTubeSignedIn(this)) {
+            requestYouTubeAuthorization(YtAuthPurpose.SIGN_IN)
+            return
+        }
+        // Drop Google's cached token first or it can hand back the previous channel's token.
+        try {
+            youtubeApiExecutor.execute {
+                val staleToken = knownToken ?: YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext)
+                if (!staleToken.isNullOrBlank()) {
+                    YouTubeAuthHelper.clearTokenBlocking(applicationContext, staleToken)
+                }
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) requestYouTubeAuthorization(YtAuthPurpose.SIGN_IN)
+                }
+            }
+        } catch (_: Exception) {
+            handleYouTubeAuthFailure("Unable to start YouTube sign-in request.")
+        }
     }
 
     private fun signOutYouTube() {
         val tokenToClear = ytAccessToken
-        val accountToRevoke = ytAccount
+        val accountToRevoke = ytAccount ?: YouTubeAuthHelper.savedAccount(this)
         ytAccessToken = null
+        YouTubeAuthHelper.sessionToken = null
         ytAccount = null
         ytAuthErrorMessage = null
         capturePrepErrorMessage = null
         pendingYoutubeStreamUrl = null
         pendingYoutubeBroadcastId = null
+        pendingBroadcastCreatedByApp = false
+        clearExistingBroadcast()
         ScreenCaptureManager.clearYouTubeSignIn(this)
         YouTubeAuthHelper.revokeAccessBestEffort(this, accountToRevoke, tokenToClear)
+        if (FloatingOverlayService.isRunning) broadcastConfigUpdate(includeAzureFields = false)
+        updateYouTubeStatusUi()
         updateCaptureYouTubeUi()
         updateCaptureStatusUi()
     }
@@ -2582,7 +3067,12 @@ class MainActivity : AppCompatActivity() {
     private fun requestYouTubeAuthorization(purpose: YtAuthPurpose) {
         ytAuthPendingPurpose = purpose
         Identity.getAuthorizationClient(this)
-            .authorize(YouTubeAuthHelper.buildAuthorizationRequest())
+            .authorize(
+                YouTubeAuthHelper.buildAuthorizationRequest(
+                    account = ytAccount ?: YouTubeAuthHelper.savedAccount(this),
+                    chooseAccount = purpose == YtAuthPurpose.SIGN_IN
+                )
+            )
             .addOnSuccessListener { authResult ->
                 if (isFinishing || isDestroyed) return@addOnSuccessListener
                 if (authResult.hasResolution()) {
@@ -2650,13 +3140,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun fetchSignedInChannelInfo(initialToken: String) {
+        val account = ytAccount
         try {
             youtubeApiExecutor.execute {
                 try {
                     val (channel, finalToken) = youTubeLiveApi.executeWithAuthRetry(
                         initialToken = initialToken,
                         refreshTokenSilently = { failed ->
-                            YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                            YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed, account)
                         }
                     ) { token ->
                         youTubeLiveApi.fetchOwnChannel(token)
@@ -2666,17 +3157,33 @@ class MainActivity : AppCompatActivity() {
                         ytAccessToken = finalToken
                         ytAuthInFlight = false
                         ytAuthErrorMessage = null
-                        ScreenCaptureManager.saveYouTubeSignIn(this, channel.id, channel.title)
+                        val previousChannelId = ScreenCaptureManager.loadYouTubeChannelId(this)
+                        ScreenCaptureManager.saveYouTubeSignIn(this, channel.id, channel.title, account?.name)
+                        capturePrepErrorMessage = null
+                        Toast.makeText(
+                            this,
+                            getString(
+                                if (channel.id == previousChannelId) R.string.yt_switch_same_channel
+                                else R.string.yt_channel_connected,
+                                channel.title
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
 
-                        val uiChannelText = binding.editYtChannelId.text?.toString()
-                        if (YouTubeAuthHelper.fillOverlayChannelIdIfEmpty(prefs, channel.id, uiChannelText)) {
-                            isUpdatingYouTubeUi = true
-                            binding.editYtChannelId.setText(channel.id)
-                            isUpdatingYouTubeUi = false
-                            updateYouTubeStatusUi()
-                            if (FloatingOverlayService.isRunning) {
-                                broadcastConfigUpdate(includeAzureFields = false)
-                            }
+                        useStreamKey = false
+                        YouTubeAuthHelper.sessionToken = finalToken
+                        if (channel.id != previousChannelId) clearExistingBroadcast()
+                        migrateChatChannel()
+                        isUpdatingYouTubeUi = true
+                        if (binding.editYtChannelId.text?.toString()?.trim() == channel.id) {
+                            binding.editYtChannelId.setText("")
+                        }
+                        binding.switchYoutubeEnabled.isChecked =
+                            prefs.getBoolean(FloatingOverlayService.PREF_ENABLE_YOUTUBE, false)
+                        isUpdatingYouTubeUi = false
+                        updateYouTubeStatusUi()
+                        if (FloatingOverlayService.isRunning) {
+                            broadcastConfigUpdate(includeAzureFields = false)
                         }
 
                         updateCaptureYouTubeUi()
@@ -2702,6 +3209,8 @@ class MainActivity : AppCompatActivity() {
         preparingYoutubeBroadcast = true
         captureLaunchInFlight = true
         capturePrepErrorMessage = null
+        ytAuthErrorMessage = null
+        updateCaptureYouTubeUi()
 
         val cachedToken = ytAccessToken
         if (!cachedToken.isNullOrBlank()) {
@@ -2718,36 +3227,62 @@ class MainActivity : AppCompatActivity() {
     private fun prepareYouTubeBroadcastOnWorker(initialToken: String, allowInteractiveReauth: Boolean = true) {
         val title = ScreenCaptureManager.loadBroadcastTitle(this)
         val privacy = ScreenCaptureManager.loadBroadcastPrivacy(this)
+        val expectedChannelId = ScreenCaptureManager.loadYouTubeChannelId(this)
         val existingStreamId = ScreenCaptureManager.loadYouTubeLiveStreamId(this)
+        val pickedBroadcastId = existingBroadcastId?.takeIf { useExistingBroadcast }
 
         try {
             youtubeApiExecutor.execute {
                 try {
-                    val prepared = youTubeLiveApi.prepareLiveBroadcast(
+                    // Never go live on a channel other than the one shown on the card.
+                    val (channel, verifiedToken) = youTubeLiveApi.executeWithAuthRetry(
                         initialToken = initialToken,
                         refreshTokenSilently = { failed ->
-                            val refreshed = YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
-                            if (!refreshed.isNullOrBlank()) {
-                                ytAccessToken = refreshed
-                            }
-                            refreshed
-                        },
-                        existingStreamId = existingStreamId,
-                        title = title,
-                        privacyStatus = privacy,
-                        onStreamCreated = { newStreamId ->
-                            ScreenCaptureManager.saveYouTubeLiveStreamId(applicationContext, newStreamId)
+                            YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                                ?.also { ytAccessToken = it }
                         }
-                    )
+                    ) { token -> youTubeLiveApi.fetchOwnChannel(token) }
+                    if (channel.id != expectedChannelId) {
+                        throw YouTubeApiException(
+                            reason = YouTubeErrorReason.API_ERROR,
+                            message = getString(R.string.yt_channel_mismatch, channel.title)
+                        )
+                    }
+                    YouTubeAuthHelper.sessionToken = verifiedToken
+                    val refresh: (String) -> String? = { failed ->
+                        val refreshed = YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                        if (!refreshed.isNullOrBlank()) {
+                            ytAccessToken = refreshed
+                            YouTubeAuthHelper.sessionToken = refreshed
+                        }
+                        refreshed
+                    }
+                    val prepared = if (pickedBroadcastId != null) {
+                        youTubeLiveApi.prepareExistingBroadcast(verifiedToken, refresh, pickedBroadcastId)
+                    } else {
+                        youTubeLiveApi.prepareLiveBroadcast(
+                            initialToken = verifiedToken,
+                            refreshTokenSilently = refresh,
+                            existingStreamId = existingStreamId,
+                            title = title,
+                            privacyStatus = privacy,
+                            onStreamCreated = { newStreamId ->
+                                ScreenCaptureManager.saveYouTubeLiveStreamId(applicationContext, newStreamId)
+                            }
+                        )
+                    }
                     ytResultHandler.post {
                         if (isFinishing || isDestroyed) {
                             // Nobody will stream to it; remove it so it doesn't linger as "upcoming".
-                            deleteBroadcastDetached(applicationContext, prepared.broadcastId)
+                            if (pickedBroadcastId == null) {
+                                deleteBroadcastDetached(applicationContext, prepared.broadcastId)
+                            }
                             return@post
                         }
                         ytAuthInFlight = false
                         pendingYoutubeStreamUrl = prepared.rtmpsUrl
                         pendingYoutubeBroadcastId = prepared.broadcastId
+                        pendingBroadcastCreatedByApp = pickedBroadcastId == null
                         ytAwaitingLauncher = true
                         launchProjectionPromptIntent()
                     }
@@ -2755,8 +3290,11 @@ class MainActivity : AppCompatActivity() {
                     val msg = (e as? YouTubeApiException)?.message
                         ?: "Failed to create YouTube broadcast."
                     val unauthorized = (e as? YouTubeApiException)?.reason == YouTubeErrorReason.UNAUTHORIZED
+                    val pickedGone = pickedBroadcastId != null &&
+                        (e as? YouTubeApiException)?.reason == YouTubeErrorReason.NOT_FOUND
                     ytResultHandler.post {
                         if (isFinishing || isDestroyed) return@post
+                        if (pickedGone) clearExistingBroadcast()
                         if (unauthorized) {
                             // The cached token is dead and silent refresh failed: drop it so the
                             // next attempt asks Google again (with consent UI if needed).
@@ -2792,48 +3330,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCaptureYouTubeUi() {
         val signedIn = ScreenCaptureManager.isYouTubeSignedIn(this)
-        val mode = getSelectedCaptureMode()
-        binding.layoutCaptureStreamDestination.visibility =
-            if (mode.includesStream) View.VISIBLE else View.GONE
 
-        if (signedIn) {
+        binding.captureSignedInSection.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.btnCaptureYtSwitch.visibility = if (signedIn) View.VISIBLE else View.GONE
+        // Signed out, the main button signs in; this one is only needed in stream-key mode.
+        binding.btnCaptureYtAuth.visibility = if (!signedIn && useStreamKey) View.VISIBLE else View.GONE
+        binding.btnCaptureYtAuth.text = getString(
+            if (ytAuthInFlight) R.string.btn_yt_signing_in else R.string.btn_yt_sign_in
+        )
+        binding.textCaptureYtAccount.text = if (signedIn) {
             val channelTitle = ScreenCaptureManager.loadYouTubeChannelTitle(this)
                 .ifBlank { ScreenCaptureManager.loadYouTubeChannelId(this) }
-            binding.textCaptureYtAccount.text =
-                getString(R.string.capture_yt_account_signed_in, channelTitle)
-            binding.btnCaptureYtAuth.text = getString(R.string.btn_yt_sign_out)
-            binding.btnCaptureYtAuth.backgroundTintList = ColorStateList.valueOf(
-                ContextCompat.getColor(this, R.color.baba_card_light)
-            )
-            binding.btnCaptureYtAuth.strokeColor = ColorStateList.valueOf(
-                ContextCompat.getColor(this, R.color.baba_card_border)
-            )
-            binding.btnCaptureYtAuth.strokeWidth = dpToPx(1)
-            binding.btnCaptureYtAuth.setTextColor(
-                ContextCompat.getColor(this, R.color.baba_text_primary)
-            )
-            binding.inputLayoutCaptureStreamKey.visibility = View.GONE
-            binding.captureYtBroadcastSection.visibility =
-                if (mode.includesStream) View.VISIBLE else View.GONE
+            getString(R.string.capture_yt_account_signed_in, channelTitle)
         } else {
-            binding.textCaptureYtAccount.text = getString(R.string.capture_yt_account_signed_out)
-            binding.btnCaptureYtAuth.text = getString(
-                if (ytAuthInFlight) R.string.btn_yt_signing_in else R.string.btn_yt_sign_in
-            )
-            binding.btnCaptureYtAuth.backgroundTintList = ColorStateList.valueOf(
-                ContextCompat.getColor(this, R.color.baba_accent_soft)
-            )
-            binding.btnCaptureYtAuth.strokeColor = ColorStateList.valueOf(
-                ContextCompat.getColor(this, R.color.baba_primary_soft_border)
-            )
-            binding.btnCaptureYtAuth.strokeWidth = dpToPx(1)
-            binding.btnCaptureYtAuth.setTextColor(
-                ContextCompat.getColor(this, R.color.baba_accent_text)
-            )
-            binding.captureYtBroadcastSection.visibility = View.GONE
-            binding.inputLayoutCaptureStreamKey.visibility =
-                if (mode.includesStream) View.VISIBLE else View.GONE
+            getString(R.string.capture_yt_account_signed_out)
         }
+        binding.captureYtBroadcastSection.visibility = if (useExistingBroadcast) View.GONE else View.VISIBLE
+        binding.captureExistingSection.visibility = if (useExistingBroadcast) View.VISIBLE else View.GONE
+        binding.btnPickBroadcast.text = when {
+            loadingBroadcasts -> getString(R.string.broadcast_loading)
+            existingBroadcastId != null -> existingBroadcastLabel
+            else -> getString(R.string.btn_pick_broadcast)
+        }
+        binding.textExistingNote.text = listOfNotNull(
+            getString(R.string.existing_broadcast_note),
+            existingBroadcastSharedWith?.let { getString(R.string.existing_broadcast_shared, it) }
+        ).joinToString("\n")
+        binding.btnBroadcastCategory.text = ScreenCaptureManager.loadBroadcastCategory(this).label
+        binding.inputLayoutCaptureStreamKey.visibility = if (!signedIn && useStreamKey) View.VISIBLE else View.GONE
+        binding.btnCaptureKeyToggle.visibility = if (signedIn) View.GONE else View.VISIBLE
+        binding.btnCaptureKeyToggle.text = getString(
+            if (useStreamKey) R.string.btn_use_sign_in else R.string.btn_use_stream_key
+        )
 
         if (!ytAuthErrorMessage.isNullOrBlank()) {
             binding.textCaptureYtError.text = ytAuthErrorMessage
@@ -2843,7 +3371,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var isMicSliderTracking = false
+    private var micMeterRunning = false
+    private var micMeterLevel = 0f
+    private var micMeterHint = 0
+    private var micMeterColor = 0
+    private val micMeterTick = object : Runnable {
+        override fun run() {
+            updateMicMeter()
+            if (micMeterRunning) mainHandler.postDelayed(this, 100L)
+        }
+    }
+
+    private fun showLicences() {
+        val text = resources.openRawResource(R.raw.rnnoise_license).bufferedReader().use { it.readText() }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.licences_title)
+            .setMessage(getString(R.string.licences_rnnoise_intro) + "\n\n" + text)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun updateMicControlsUi() {
+        val visible = binding.switchCaptureMic.isChecked && ScreenCaptureManager.isSupportedApi()
+        binding.layoutMicControls.visibility = if (visible) View.VISIBLE else View.GONE
+        binding.textMicVolumeValue.text =
+            getString(R.string.capture_stream_tts_volume_value, MicAudioControls.volumePercent)
+        binding.textMicNoiseHint.setText(
+            when {
+                MicAudioControls.fallbackGainListener != null -> R.string.mic_noise_hint_fallback
+                MicAudioControls.noiseMode == MicNoiseMode.OFF -> R.string.mic_noise_hint_off
+                MicAudioControls.noiseMode == MicNoiseMode.STANDARD -> R.string.mic_noise_hint_standard
+                RnNoise.isAvailable -> R.string.mic_noise_hint_strong
+                else -> R.string.mic_noise_hint_unavailable
+            }
+        )
+        syncMicMeter()
+    }
+
+    /** The level meter only runs while it can show something and the screen is visible. */
+    private fun syncMicMeter() {
+        val run = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && binding.layoutMicControls.visibility == View.VISIBLE &&
+            ScreenCaptureService.isRunning
+        if (run == micMeterRunning) {
+            if (!run) updateMicMeter()
+            return
+        }
+        micMeterRunning = run
+        // Drop the peak collected while nobody was looking.
+        MicAudioControls.takeLevel()
+        micMeterLevel = 0f
+        mainHandler.removeCallbacks(micMeterTick)
+        if (run) mainHandler.post(micMeterTick) else updateMicMeter()
+    }
+
+    private fun updateMicMeter() {
+        val measured = micMeterRunning && MicAudioControls.fallbackGainListener == null
+        // Rises at once, falls slowly, so short peaks stay readable.
+        micMeterLevel = if (measured) maxOf(MicAudioControls.takeLevel(), micMeterLevel * 0.8f) else 0f
+        binding.meterMic.setProgressCompat((micMeterLevel * 100).roundToInt().coerceIn(0, 100), false)
+        val loud = micMeterLevel > 0.9f
+        val hint = when {
+            MicAudioControls.volumePercent == 0 -> R.string.mic_level_muted
+            micMeterRunning && !measured -> R.string.mic_level_unmeasured
+            !measured -> R.string.mic_level_idle
+            loud -> R.string.mic_level_loud
+            else -> R.string.mic_level_live
+        }
+        if (hint != micMeterHint) {
+            micMeterHint = hint
+            binding.textMicLevelHint.setText(hint)
+        }
+        val color = if (loud) R.color.baba_error_text else R.color.baba_green_text
+        if (color != micMeterColor) {
+            micMeterColor = color
+            binding.meterMic.setIndicatorColor(ContextCompat.getColor(this, color))
+        }
+    }
+
     private fun updateCaptureStatusUi() {
+        // The session can end by itself while the question is open.
+        if (stopDialog != null && !isCaptureActive()) {
+            stopDialog?.dismiss()
+            stopDialog = null
+        }
         if (!ScreenCaptureManager.isSupportedApi()) {
             binding.pillCaptureStatus.text = getString(R.string.capture_pill_unsupported)
             binding.pillCaptureStatus.setTextColor(ContextCompat.getColor(this, R.color.baba_warning_text))
@@ -2857,7 +3468,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnHeaderCaptureStatus.contentDescription =
                 getString(R.string.cd_header_capture_pill, unsupportedText)
             binding.textCaptureStatus.text = getString(R.string.capture_status_unsupported)
-            binding.btnToggleCapture.text = getString(R.string.btn_start_capture)
+            binding.btnToggleCapture.text = getString(R.string.btn_start_recording)
             updateHeaderSubtitle()
             return
         }
@@ -2909,7 +3520,14 @@ class MainActivity : AppCompatActivity() {
                 pillTextColor = R.color.baba_live_text
             }
             status.state == CaptureState.LIVE -> {
-                pillText = getString(R.string.capture_pill_live)
+                pillText = getString(
+                    when {
+                        status.mode == CaptureMode.BOTH && status.youtubeBroadcast -> R.string.capture_pill_live_rec
+                        status.mode == CaptureMode.BOTH -> R.string.capture_pill_streaming_rec
+                        status.youtubeBroadcast -> R.string.capture_pill_live
+                        else -> R.string.capture_pill_streaming
+                    }
+                )
                 pillBgColor = R.color.baba_live_soft
                 pillTextColor = R.color.baba_live_text
             }
@@ -2934,6 +3552,9 @@ class MainActivity : AppCompatActivity() {
         binding.pillCaptureStatus.setTextColor(ContextCompat.getColor(this, pillTextColor))
         binding.pillCaptureStatus.backgroundTintList =
             ColorStateList.valueOf(ContextCompat.getColor(this, pillBgColor))
+        // Idle, the title and button already say it all.
+        binding.pillCaptureStatus.visibility =
+            if (pillText == getString(R.string.capture_pill_off)) View.GONE else View.VISIBLE
         binding.pillHeaderCaptureStatus.text = pillText
         binding.pillHeaderCaptureStatus.setTextColor(ContextCompat.getColor(this, pillTextColor))
         binding.pillHeaderCaptureStatus.backgroundTintList =
@@ -2942,32 +3563,46 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.cd_header_capture_pill, pillText)
         updateCaptureAdvancedSummary()
         updateHeaderSubtitle()
-        val selectedQuality = getSelectedCaptureQuality()
-        val selectedBitrate = getSelectedCaptureBitrate()
-        val readyVideoConfig = CaptureConfig.videoConfigForOrientation(
-            getSelectedCaptureOrientation(),
-            selectedQuality,
-            selectedBitrate
+        val selectedMode = getSelectedCaptureMode()
+        val streamSelected = selectedMode.includesStream
+        val readyHint = getString(
+            when {
+                !streamSelected -> R.string.capture_hint_record
+                isStreamingToSignedInChannel() || !useStreamKey -> R.string.capture_hint_live
+                else -> R.string.capture_hint_live_key
+            }
         )
-        val readyBitrateLabel = if (selectedBitrate.isAdaptive) {
-            "Auto ${CaptureConfig.formatBitrateMbps(readyVideoConfig.bitrateBps)}"
-        } else {
-            CaptureConfig.formatBitrateMbps(readyVideoConfig.bitrateBps)
+        binding.textCaptureTitle.text = when {
+            active && status.state.isActive -> CaptureConfig.sessionTitle(status)
+            captureLaunchInFlight || active -> getString(R.string.btn_starting)
+            streamSelected -> getString(R.string.capture_title_ready_live)
+            else -> getString(R.string.capture_title_ready_record)
         }
+        if (active && status.startedAtElapsedMs > 0L) {
+            if (binding.chronoCapture.base != status.startedAtElapsedMs ||
+                binding.chronoCapture.visibility != View.VISIBLE
+            ) {
+                binding.chronoCapture.base = status.startedAtElapsedMs
+                binding.chronoCapture.visibility = View.VISIBLE
+                binding.chronoCapture.start()
+            }
+        } else {
+            binding.chronoCapture.stop()
+            binding.chronoCapture.visibility = View.GONE
+        }
+        // While running, only what can still be changed stays on screen.
+        binding.toggleCaptureMode.visibility = if (active) View.GONE else View.VISIBLE
+        binding.layoutCaptureStreamDestination.visibility =
+            if (!active && streamSelected) View.VISIBLE else View.GONE
+        binding.captureVideoSettings.visibility = if (active) View.GONE else View.VISIBLE
         binding.textCaptureStatus.text = when {
             captureLaunchInFlight && !active -> getString(
-                if (preparingYoutubeBroadcast) R.string.capture_status_creating_broadcast
+                if (preparingYoutubeBroadcast && !useExistingBroadcast) R.string.capture_status_creating_broadcast
                 else R.string.capture_status_starting
             )
             prepError != null -> prepError
             status.state == CaptureState.IDLE && status.savedFileName == null ->
-                getString(
-                    R.string.capture_status_ready,
-                    readyVideoConfig.width,
-                    readyVideoConfig.height,
-                    readyVideoConfig.fps,
-                    readyBitrateLabel
-                )
+                readyHint
             else -> status.message
         }
         val isErrorStatus = !captureLaunchInFlight &&
@@ -2979,9 +3614,11 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        val overlayOffActive = active && !FloatingOverlayService.isRunning
+        val overlayOffActive = active && status.mode?.includesStream == true && !FloatingOverlayService.isRunning
         val overlayOffActiveMsg = getString(R.string.capture_warning_overlay_off_active)
         val primaryWarning = when {
+            !status.warningMessage.isNullOrBlank() && status.warningMessage != overlayOffActiveMsg ->
+                status.warningMessage
             overlayOffActive -> overlayOffActiveMsg
             !status.warningMessage.isNullOrBlank() -> {
                 if (FloatingOverlayService.isRunning && status.warningMessage == overlayOffActiveMsg) {
@@ -2994,7 +3631,8 @@ class MainActivity : AppCompatActivity() {
             else -> null
         }
         val camWarn = status.cameraWarning?.takeIf { it.isNotBlank() && it != primaryWarning }
-        val warningText = listOfNotNull(primaryWarning, camWarn).joinToString("\n")
+        val micWarn = status.micWarning?.takeIf { it.isNotBlank() && it != primaryWarning }
+        val warningText = listOfNotNull(primaryWarning, micWarn, camWarn).joinToString("\n")
         if (warningText.isNotBlank()) {
             binding.textCaptureWarning.text = warningText
             binding.textCaptureWarning.visibility = View.VISIBLE
@@ -3004,8 +3642,19 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnCaptureOpenSettings.visibility = if (showOpenSettings) View.VISIBLE else View.GONE
 
+        val runningStream = active && status.mode?.includesStream == true
         binding.btnToggleCapture.text = getString(
-            if (active) R.string.btn_stop_capture else R.string.btn_start_capture
+            when {
+                runningStream -> R.string.btn_end_stream
+                active -> R.string.btn_stop_recording
+                captureLaunchInFlight -> R.string.btn_starting
+                !streamSelected -> R.string.btn_start_recording
+                needsSignInFirst(selectedMode) ->
+                    if (ytAuthInFlight) R.string.btn_yt_signing_in else R.string.btn_yt_sign_in
+                !isStreamingToSignedInChannel() -> R.string.btn_start_streaming
+                useExistingBroadcast && existingBroadcastId == null -> R.string.btn_pick_broadcast
+                else -> R.string.btn_go_live
+            }
         )
         if (active) {
             binding.btnToggleCapture.backgroundTintList = ColorStateList.valueOf(
@@ -3034,7 +3683,13 @@ class MainActivity : AppCompatActivity() {
         binding.toggleCaptureMode.alpha = controlAlpha
         binding.btnCaptureModeRecord.isEnabled = enableInputs
         binding.btnCaptureModeLive.isEnabled = enableInputs
-        binding.btnCaptureModeBoth.isEnabled = enableInputs
+        binding.switchSaveCopy.isEnabled = enableInputs
+        binding.toggleBroadcastSource.isEnabled = enableInputs
+        binding.btnBroadcastNew.isEnabled = enableInputs
+        binding.btnBroadcastExisting.isEnabled = enableInputs
+        binding.btnPickBroadcast.isEnabled = enableInputs
+        binding.btnBroadcastCategory.isEnabled = enableInputs
+        binding.btnCaptureKeyToggle.isEnabled = enableInputs
         binding.toggleCaptureFrame.isEnabled = enableInputs
         binding.toggleCaptureFrame.alpha = controlAlpha
         binding.btnCaptureFrameFit.isEnabled = enableInputs
@@ -3055,6 +3710,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnBitrate5m.isEnabled = enableInputs
         binding.btnBitrate8m.isEnabled = enableInputs
         binding.btnCaptureYtAuth.isEnabled = enableInputs && !ytAuthInFlight
+        binding.btnCaptureYtSwitch.isEnabled = enableInputs && !ytAuthInFlight
         binding.inputLayoutCaptureBroadcastTitle.isEnabled = enableInputs
         binding.editCaptureBroadcastTitle.isEnabled = enableInputs
         binding.toggleCapturePrivacy.isEnabled = enableInputs
@@ -3064,7 +3720,26 @@ class MainActivity : AppCompatActivity() {
         binding.btnPrivacyPrivate.isEnabled = enableInputs
         binding.inputLayoutCaptureStreamKey.isEnabled = enableInputs
         binding.editCaptureStreamKey.isEnabled = enableInputs
-        binding.switchCaptureMic.isEnabled = enableInputs
+        // The microphone can be turned on or off mid-session, so follow what the service reports.
+        binding.switchCaptureMic.isEnabled = !captureLaunchInFlight
+        if (!active) {
+            pendingMicRequestId = 0L
+        } else {
+            val answered = pendingMicRequestId != 0L && status.micRequestId == pendingMicRequestId
+            if (answered) {
+                pendingMicRequestId = 0L
+                // Keep the saved choice equal to what actually happened, so a failed toggle can't
+                // silently start the next session with the mic on.
+                ScreenCaptureManager.saveMicEnabled(this, status.micActive)
+            }
+            if (pendingMicRequestId == 0L && binding.switchCaptureMic.isChecked != status.micActive) {
+                isUpdatingCaptureUi = true
+                binding.switchCaptureMic.isChecked = status.micActive
+                isUpdatingCaptureUi = false
+                updateCaptureAdvancedSummary()
+            }
+        }
+        updateMicControlsUi()
         binding.switchCaptureDucking.isEnabled = enableInputs
         // Stream TTS Volume & Facecam PiP controls stay adjustable live while streaming or recording.
         binding.sliderStreamTtsVolume.isEnabled = ScreenCaptureManager.isSupportedApi()
@@ -3095,6 +3770,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnCameraSizeSmall.isEnabled = cameraUiEnabled
         binding.btnCameraSizeMedium.isEnabled = cameraUiEnabled
         binding.btnCameraSizeLarge.isEnabled = cameraUiEnabled
+        binding.btnCameraSizeExtraLarge.isEnabled = cameraUiEnabled
+        binding.btnCameraSizeHuge.isEnabled = cameraUiEnabled
         binding.switchCameraMirror.isEnabled = cameraUiEnabled
         syncCameraStageUi(cameraHasFrontHardware)
         // While a start request is in flight, block a second tap (button stays Start/Stop otherwise).

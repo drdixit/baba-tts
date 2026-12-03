@@ -2,9 +2,8 @@ package com.babatts.overlay.capture.youtube
 
 import android.accounts.Account
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.Log
-import com.babatts.overlay.service.FloatingOverlayService
+import com.babatts.overlay.capture.ScreenCaptureManager
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -30,10 +29,28 @@ object YouTubeAuthHelper {
     private const val STATUS_SIGN_IN_CURRENTLY_IN_PROGRESS = 12502
     private const val STATUS_DEVELOPER_CONSOLE_NOT_SET_UP = 28444
 
-    fun buildAuthorizationRequest(): AuthorizationRequest {
-        return AuthorizationRequest.builder()
+    private const val GOOGLE_ACCOUNT_TYPE = "com.google"
+
+    /** Restores the account saved at sign-in so token requests don't drift to another account. */
+    fun savedAccount(context: Context): Account? =
+        ScreenCaptureManager.loadYouTubeAccountName(context)?.let { Account(it, GOOGLE_ACCOUNT_TYPE) }
+
+    /**
+     * [chooseAccount] always shows Google's account picker instead of reusing the last account.
+     * Otherwise [account], when known, is used.
+     */
+    fun buildAuthorizationRequest(
+        account: Account? = null,
+        chooseAccount: Boolean = false
+    ): AuthorizationRequest {
+        val builder = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(YouTubeLiveApi.YOUTUBE_SCOPE)))
-            .build()
+        if (chooseAccount) {
+            builder.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+        } else if (account != null) {
+            builder.setAccount(account)
+        }
+        return builder.build()
     }
 
     /**
@@ -43,21 +60,16 @@ object YouTubeAuthHelper {
      */
     fun authorizeSilentlyBlocking(
         context: Context,
-        failedTokenToClear: String? = null
+        failedTokenToClear: String? = null,
+        account: Account? = savedAccount(context)
     ): String? {
         val client = Identity.getAuthorizationClient(context.applicationContext)
         if (!failedTokenToClear.isNullOrBlank()) {
-            try {
-                val clearReq = ClearTokenRequest.builder()
-                    .setToken(failedTokenToClear)
-                    .build()
-                Tasks.await(client.clearToken(clearReq), 5, TimeUnit.SECONDS)
-            } catch (e: Exception) {
-                Log.w(TAG, "clearToken failed during silent refresh", e)
-            }
+            if (sessionToken == failedTokenToClear) sessionToken = null
+            clearTokenBlocking(context, failedTokenToClear)
         }
         return try {
-            val result = Tasks.await(client.authorize(buildAuthorizationRequest()), 10, TimeUnit.SECONDS)
+            val result = Tasks.await(client.authorize(buildAuthorizationRequest(account)), 10, TimeUnit.SECONDS)
             if (result.hasResolution()) {
                 null
             } else {
@@ -66,6 +78,31 @@ object YouTubeAuthHelper {
         } catch (e: Exception) {
             Log.w(TAG, "Silent authorization failed", e)
             null
+        }
+    }
+
+    /**
+     * The token the app last verified for the signed-in channel (memory only). Silent requests
+     * can fail, or pick another account, when Google never told us the account's name.
+     */
+    @Volatile
+    var sessionToken: String? = null
+
+    /** A token for the streaming service: the verified one first, otherwise a silent request. */
+    fun tokenForSessionBlocking(context: Context): String? =
+        sessionToken?.takeIf { it.isNotBlank() } ?: authorizeSilentlyBlocking(context)
+
+    /** Clears a cached access token. Call from a background thread; failures are ignored. */
+    fun clearTokenBlocking(context: Context, accessToken: String) {
+        try {
+            val request = ClearTokenRequest.builder().setToken(accessToken).build()
+            Tasks.await(
+                Identity.getAuthorizationClient(context.applicationContext).clearToken(request),
+                5,
+                TimeUnit.SECONDS
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "clearToken failed", e)
         }
     }
 
@@ -143,29 +180,5 @@ object YouTubeAuthHelper {
                 "Google sign-in failed: ${throwable.localizedMessage ?: "Unknown error"}"
             }
         }
-    }
-
-    /**
-     * Populates [FloatingOverlayService.PREF_YT_CHANNEL_ID] (and its resolved ID cache)
-     * with [channelId] only if it is currently empty. Never overwrites a non-empty value.
-     * Returns true if the preference was updated.
-     */
-    fun fillOverlayChannelIdIfEmpty(
-        overlayPrefs: SharedPreferences,
-        channelId: String,
-        currentUiInput: String? = null
-    ): Boolean {
-        val cleanChannelId = channelId.trim()
-        if (cleanChannelId.isEmpty()) return false
-        val saved = overlayPrefs.getString(FloatingOverlayService.PREF_YT_CHANNEL_ID, "").orEmpty().trim()
-        if (saved.isNotEmpty()) return false
-        if (!currentUiInput.isNullOrBlank()) return false
-
-        overlayPrefs.edit()
-            .putString(FloatingOverlayService.PREF_YT_CHANNEL_ID, cleanChannelId)
-            .putString(FloatingOverlayService.PREF_YT_RESOLVED_INPUT, cleanChannelId)
-            .putString(FloatingOverlayService.PREF_YT_RESOLVED_CHANNEL_ID, cleanChannelId)
-            .apply()
-        return true
     }
 }

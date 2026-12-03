@@ -36,7 +36,7 @@ class AudioDuckingMixerTest {
         val frames = 4
         val game = encodeStereoSamples(frames, 10_000, -10_000)
         val tts = encodeStereoSamples(frames, 5_000, -5_000)
-        val mic = encodeStereoSamples(frames, 3_000, 20_000)
+        val mic = encodeStereoSamples(frames, 3_000, 10_000)
         val out = ByteArray(frames * 4)
 
         val written = mixer.mix(game, tts, mic, game.size, isTtsSpeaking = false, out = out)
@@ -45,8 +45,8 @@ class AudioDuckingMixerTest {
 
         // Left: 10000*1 + 5000 + 3000*2 = 21000
         assertEquals(21_000, decodeSample(out, 0).toInt())
-        // Right: -10000*1 - 5000 + 20000*2 = 25000
-        assertEquals(25_000, decodeSample(out, 1).toInt())
+        // Right: -10000*1 - 5000 + 10000*2 = 5000
+        assertEquals(5_000, decodeSample(out, 1).toInt())
 
         // Clipping saturation test: 20000 + 20000 + 10000*2 = 60000 -> clamped to 32767
         val loudGame = encodeStereoSamples(1, 20_000, -25_000)

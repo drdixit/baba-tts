@@ -1,6 +1,7 @@
 package com.babatts.overlay.youtube
 
 import org.json.JSONArray
+import com.babatts.overlay.model.ChatMessage
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
@@ -602,6 +603,7 @@ object YouTubeMessageParser {
             val msgId = textRenderer.optNonNullString("id")
             val authorName = textRenderer.optJSONObject("authorName")
                 ?.optNonNullString("simpleText")
+                ?.let(ChatMessage::normalizeAuthor)
                 ?.takeIf { it.isNotBlank() }
                 ?: "Anonymous"
             val authorId = textRenderer.optNonNullString("authorExternalChannelId").takeIf { it.isNotEmpty() }
@@ -624,6 +626,7 @@ object YouTubeMessageParser {
             val msgId = paidRenderer.optNonNullString("id")
             val authorName = paidRenderer.optJSONObject("authorName")
                 ?.optNonNullString("simpleText")
+                ?.let(ChatMessage::normalizeAuthor)
                 ?.takeIf { it.isNotBlank() }
                 ?: "Anonymous"
             val authorId = paidRenderer.optNonNullString("authorExternalChannelId").takeIf { it.isNotEmpty() }

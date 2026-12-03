@@ -1,5 +1,6 @@
 package com.babatts.overlay
 
+import com.babatts.overlay.capture.youtube.LiveProgress
 import com.babatts.overlay.capture.BroadcastPrivacy
 import com.babatts.overlay.capture.youtube.YouTubeApiException
 import com.babatts.overlay.capture.youtube.YouTubeErrorReason
@@ -407,5 +408,163 @@ class YouTubeLiveApiTest {
             assertNotNull(e.cause)
             assertTrue(e.message.contains("Network", ignoreCase = true))
         }
+    }
+
+    private fun broadcastJson(
+        id: String,
+        lifeCycle: String,
+        streamId: String = "",
+        autoStart: Boolean = false,
+        monitor: Boolean = false
+    ) = """{"id":"$id","snippet":{"title":"T $id","scheduledStartTime":"2026-12-04T10:00:00Z"},
+        "status":{"lifeCycleStatus":"$lifeCycle","privacyStatus":"unlisted"},
+        "contentDetails":{"boundStreamId":"$streamId","enableAutoStart":$autoStart,
+        "monitorStream":{"enableMonitorStream":$monitor}}}"""
+
+    private fun enqueue(body: String) = server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+
+    private fun enqueueItems(vararg items: String) = enqueue("""{"items":[${items.joinToString()}]}""")
+
+    private fun streamJson(status: String) = """{"id":"s1","status":{"streamStatus":"$status"},
+        "cdn":{"ingestionInfo":{"rtmpsIngestionAddress":"rtmps://x/live2","streamName":"key"}}}"""
+
+    @Test
+    fun listOpenBroadcastsUsesOneFilterPerCallAndDropsFinishedOnes() {
+        enqueueItems(broadcastJson("live1", "live"))
+        enqueueItems(broadcastJson("up1", "ready"), broadcastJson("old", "complete"), broadcastJson("live1", "live"))
+        val list = api.listOpenBroadcasts("tok")
+        assertEquals(listOf("live1", "up1"), list.map { it.id })
+        assertTrue(list[0].isLive)
+        assertEquals("unlisted", list[1].privacy)
+        for (status in listOf("active", "upcoming")) {
+            val path = server.takeRequest().path.orEmpty()
+            assertTrue(path, path.contains("broadcastStatus=$status"))
+            assertFalse(path, path.contains("mine="))
+        }
+    }
+
+    @Test
+    fun existingBroadcastKeepsItsOwnStreamKey() {
+        enqueueItems(broadcastJson("b1", "ready", streamId = "s1"))
+        enqueueItems(streamJson("ready"))
+        val prepared = api.prepareExistingBroadcast("tok", { null }, "b1")
+        assertEquals("rtmps://x/live2/key", prepared.rtmpsUrl)
+        assertEquals("b1", prepared.broadcastId)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun existingUnboundBroadcastGetsItsOwnNewStream() {
+        enqueueItems(broadcastJson("b1", "created"))
+        enqueue(streamJson(""))
+        enqueue("{}")
+        api.prepareExistingBroadcast("tok", { null }, "b1")
+        server.takeRequest()
+        assertTrue(server.takeRequest().path.orEmpty().startsWith("/liveStreams?"))
+        assertEquals("/liveBroadcasts/bind?id=b1&part=id%2CcontentDetails&streamId=s1", server.takeRequest().path?.replace(",", "%2C"))
+    }
+
+    @Test
+    fun existingBroadcastIsRefusedWhenEndedOrAlreadyReceivingVideo() {
+        fun message(): String = try {
+            api.prepareExistingBroadcast("tok", { null }, "b1")
+            ""
+        } catch (e: YouTubeApiException) {
+            e.message
+        }
+        enqueueItems(broadcastJson("b1", "complete", streamId = "s1"))
+        assertTrue(message().contains("ended"))
+        enqueueItems(broadcastJson("b1", "live", streamId = "s1"))
+        enqueueItems(streamJson("active"))
+        assertTrue(message().contains("already sending"))
+    }
+
+    @Test
+    fun advanceToLiveTransitionsOnlyWhenNeededAndReceivingVideo() {
+        // Auto-start: YouTube does it.
+        enqueueItems(broadcastJson("b1", "ready", "s1", autoStart = true))
+        assertEquals(LiveProgress.WAITING, api.advanceToLive("tok", "b1"))
+        assertEquals(1, server.requestCount)
+        // Not receiving video yet.
+        enqueueItems(broadcastJson("b1", "ready", "s1"))
+        enqueueItems(streamJson("ready"))
+        assertEquals(LiveProgress.WAITING, api.advanceToLive("tok", "b1"))
+        assertEquals(3, server.requestCount)
+        // Monitor stream needs a test phase first.
+        for ((state, monitor, target) in listOf(
+            Triple("ready", true, "testing"),
+            Triple("ready", false, "live"),
+            Triple("testing", true, "live")
+        )) {
+            enqueueItems(broadcastJson("b1", state, "s1", monitor = monitor))
+            enqueueItems(streamJson("active"))
+            enqueue("{}")
+            val before = server.requestCount
+            assertEquals(LiveProgress.WAITING, api.advanceToLive("tok", "b1"))
+            assertEquals(before + 3, server.requestCount)
+            var last = ""
+            while (true) last = server.takeRequest(50, TimeUnit.MILLISECONDS)?.path ?: break
+            assertTrue(last, last.contains("broadcastStatus=$target"))
+        }
+        enqueueItems(broadcastJson("b1", "live", "s1"))
+        assertEquals(LiveProgress.LIVE, api.advanceToLive("tok", "b1"))
+        for (state in listOf("complete", "revoked")) {
+            enqueueItems(broadcastJson("b1", state, "s1"))
+            assertEquals(LiveProgress.ENDED, api.advanceToLive("tok", "b1"))
+        }
+    }
+
+    @Test
+    fun advanceToLiveChangesNothingOnceStopped() {
+        enqueueItems(broadcastJson("b1", "ready", "s1"))
+        enqueueItems(streamJson("active"))
+        assertEquals(LiveProgress.WAITING, api.advanceToLive("tok", "b1") { false })
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun finishBroadcastNeverDeletesOneTheUserPicked() {
+        api.finishBroadcast("tok", "b1", createdByApp = false, endRequested = false)
+        assertEquals(0, server.requestCount)
+        enqueueItems(broadcastJson("b1", "ready"))
+        // It may still start, so the caller has to try again.
+        assertFalse(api.finishBroadcast("tok", "b1", createdByApp = false, endRequested = true))
+        assertEquals(1, server.requestCount)
+        enqueueItems(broadcastJson("b1", "ready"))
+        enqueue("")
+        api.finishBroadcast("tok", "b1", createdByApp = true, endRequested = false)
+        server.takeRequest(); server.takeRequest()
+        assertEquals("DELETE", server.takeRequest().method)
+        enqueueItems(broadcastJson("b1", "live"))
+        enqueue("{}")
+        api.finishBroadcast("tok", "b1", createdByApp = false, endRequested = true)
+        server.takeRequest()
+        assertTrue(server.takeRequest().path.orEmpty().contains("broadcastStatus=complete"))
+    }
+
+    @Test
+    fun finishBroadcastDoesNotTreatAnInvisiblePickedBroadcastAsEnded() {
+        enqueue("""{"items":[]}""")
+        assertFalse(api.finishBroadcast("tok", "b1", createdByApp = false, endRequested = true))
+    }
+
+    @Test
+    fun setVideoCategoryKeepsTheOtherSnippetFields() {
+        enqueueItems(
+            """{"id":"b1","snippet":{"title":"My title","description":"desc","tags":["a","b"],
+            "categoryId":"20","channelId":"UCx","defaultLanguage":"hi"}}"""
+        )
+        enqueue("{}")
+        api.setVideoCategory("tok", "b1", "28")
+        server.takeRequest()
+        val put = server.takeRequest()
+        assertEquals("PUT", put.method)
+        val snippet = JSONObject(put.body.readUtf8()).getJSONObject("snippet")
+        assertEquals("28", snippet.getString("categoryId"))
+        assertEquals("My title", snippet.getString("title"))
+        assertEquals("desc", snippet.getString("description"))
+        assertEquals(2, snippet.getJSONArray("tags").length())
+        assertEquals("hi", snippet.getString("defaultLanguage"))
+        assertFalse(snippet.has("channelId"))
     }
 }

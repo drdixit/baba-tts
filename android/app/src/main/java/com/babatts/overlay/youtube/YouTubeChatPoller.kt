@@ -49,7 +49,9 @@ class YouTubeChatPoller(
     data class Config(
         val enabled: Boolean,
         val channelId: String,
-        val chatMode: String
+        val chatMode: String,
+        /** Read this video's chat directly instead of finding the channel's public live stream. */
+        val videoId: String? = null
     )
 
     sealed class ChannelLookupResult {
@@ -60,6 +62,8 @@ class YouTubeChatPoller(
 
     companion object {
         private const val TAG = "YouTubeChatPoller"
+        private const val OWN_CHAT_RETRY_MS = 10_000L
+        private const val OWN_CHAT_WAITING = "Waiting for your stream's chat. Private streams can't be read."
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -161,7 +165,7 @@ class YouTubeChatPoller(
     @Volatile
     private var workerThread: Thread? = null
 
-    fun configure(enabled: Boolean, channelId: String, chatMode: String) {
+    fun configure(enabled: Boolean, channelId: String, chatMode: String, videoId: String? = null) {
         val normalizedMode = if (chatMode.equals(YouTubeMessageParser.CHAT_MODE_TOP, ignoreCase = true)) {
             YouTubeMessageParser.CHAT_MODE_TOP
         } else {
@@ -170,7 +174,8 @@ class YouTubeChatPoller(
         val next = Config(
             enabled = enabled,
             channelId = channelId.trim(),
-            chatMode = normalizedMode
+            chatMode = normalizedMode,
+            videoId = videoId?.trim()?.takeIf { it.isNotEmpty() }
         )
 
         if (!next.enabled) {
@@ -184,7 +189,7 @@ class YouTubeChatPoller(
             return
         }
 
-        if (next.channelId.isEmpty()) {
+        if (next.channelId.isEmpty() && next.videoId == null) {
             synchronized(lifecycleLock) {
                 currentConfig.set(next)
                 configVersion.incrementAndGet()
@@ -351,6 +356,18 @@ class YouTubeChatPoller(
         return isSessionActive(expectedVersion, expectedWorkerGen)
     }
 
+    private fun waitForOwnChat(cfg: Config, ver: Long, workerGen: Long) {
+        emitSessionStatus(
+            ver,
+            workerGen,
+            State.OFFLINE,
+            OWN_CHAT_WAITING,
+            videoId = cfg.videoId,
+            channelInput = cfg.channelId
+        )
+        sleepInterruptibly(OWN_CHAT_RETRY_MS, ver, workerGen)
+    }
+
     private fun runLoop(workerGen: Long) {
         var offlineAttempts = 0
         try {
@@ -371,7 +388,9 @@ class YouTubeChatPoller(
                     ver,
                     workerGen,
                     State.CONNECTING,
-                    if (initialResolved != null) {
+                    if (cfg.videoId != null) {
+                        "Opening your stream's chat…"
+                    } else if (initialResolved != null) {
                         "Checking active YouTube stream…"
                     } else {
                         "Fetching channel ID for ${cfg.channelId}…"
@@ -403,6 +422,11 @@ class YouTubeChatPoller(
                     )
                     break
                 } catch (e: NonRetryableHttpException) {
+                    if (cfg.videoId != null) {
+                        // A broadcast that was just created can 404 for a moment.
+                        waitForOwnChat(cfg, ver, workerGen)
+                        continue
+                    }
                     if (e.code == 404 || e.code == 410) {
                         if (isSessionActive(ver, workerGen)) {
                             val currentCached = resolvedCache.get()
@@ -449,6 +473,10 @@ class YouTubeChatPoller(
                     backoff
                 } catch (e: Exception) {
                     if (!isSessionActive(ver, workerGen)) continue
+                    if (cfg.videoId != null) {
+                        waitForOwnChat(cfg, ver, workerGen)
+                        continue
+                    }
                     offlineAttempts++
                     val backoff = when (offlineAttempts) {
                         1 -> 15L
@@ -581,19 +609,29 @@ class YouTubeChatPoller(
     }
 
     private fun pollStreamSession(cfg: Config, expectedVersion: Long, expectedWorkerGen: Long) {
-        val resolvedChannelId = resolveChannelId(cfg, expectedVersion, expectedWorkerGen)
-        if (!isSessionActive(expectedVersion, expectedWorkerGen)) return
+        val resolvedChannelId: String?
+        val videoId: String
+        val channelHtml: String
+        if (cfg.videoId != null) {
+            resolvedChannelId = null
+            videoId = cfg.videoId
+            channelHtml = ""
+        } else {
+            resolvedChannelId = resolveChannelId(cfg, expectedVersion, expectedWorkerGen)
+            if (!isSessionActive(expectedVersion, expectedWorkerGen)) return
 
-        emitSessionStatus(
-            expectedVersion,
-            expectedWorkerGen,
-            State.CONNECTING,
-            "Channel $resolvedChannelId · checking live stream…",
-            resolvedChannelId = resolvedChannelId,
-            channelInput = cfg.channelId
-        )
-
-        val (videoId, channelHtml) = resolveVideoId(resolvedChannelId, expectedVersion, expectedWorkerGen)
+            emitSessionStatus(
+                expectedVersion,
+                expectedWorkerGen,
+                State.CONNECTING,
+                "Channel $resolvedChannelId · checking live stream…",
+                resolvedChannelId = resolvedChannelId,
+                channelInput = cfg.channelId
+            )
+            val resolved = resolveVideoId(resolvedChannelId, expectedVersion, expectedWorkerGen)
+            videoId = resolved.first
+            channelHtml = resolved.second
+        }
         if (!isSessionActive(expectedVersion, expectedWorkerGen)) return
 
         if (activeVideoId != videoId) {

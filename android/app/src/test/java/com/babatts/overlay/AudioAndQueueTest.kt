@@ -1379,4 +1379,60 @@ class AudioAndQueueTest {
         for (code in listOf(401, 403, 429, 500, 503)) assertTrue(AzureTtsClient.isGlobalRestFailure(code))
         for (code in listOf(400, 404, 415)) assertFalse(AzureTtsClient.isGlobalRestFailure(code))
     }
+
+    @Test
+    fun youtubeHandleAuthorsDropLeadingAt() {
+        fun author(renderer: String, raw: String): String? {
+            val action = org.json.JSONObject(
+                """{"addChatItemAction":{"item":{"$renderer":{"id":"m1",
+                "authorName":{"simpleText":"$raw"},"purchaseAmountText":{"simpleText":"5"},
+                "message":{"runs":[{"text":"hi"}]}}}}}"""
+            )
+            return com.babatts.overlay.youtube.YouTubeMessageParser.parseChatAction(action)?.authorName
+        }
+        for (renderer in listOf("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer")) {
+            assertEquals("babaonpc", author(renderer, "@babaonpc"))
+            assertEquals("babaonpc", author(renderer, " @@babaonpc "))
+            assertEquals("a@b", author(renderer, "a@b"))
+            assertEquals("Anonymous", author(renderer, "@"))
+        }
+    }
+
+    @Test
+    fun ownVideoChatOpensDirectlyWithoutChannelAndKeepsRetryingOn404() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(404))
+        server.start()
+        val states = java.util.Collections.synchronizedList(
+            mutableListOf<com.babatts.overlay.youtube.YouTubeChatPoller.State>()
+        )
+        val waiting = java.util.concurrent.CountDownLatch(1)
+        val poller = com.babatts.overlay.youtube.YouTubeChatPoller(
+            listener = object : com.babatts.overlay.youtube.YouTubeChatPoller.Listener {
+                override fun onMessageReceived(message: com.babatts.overlay.model.ChatMessage, isPriority: Boolean) = Unit
+                override fun onStatusChanged(status: com.babatts.overlay.youtube.YouTubeChatPoller.Status) {
+                    states.add(status.state)
+                    if (status.state == com.babatts.overlay.youtube.YouTubeChatPoller.State.OFFLINE) waiting.countDown()
+                }
+                override fun isAuthorBanned(authorName: String, authorId: String?) = false
+            },
+            youtubeBaseUrl = server.url("/").toString().trimEnd('/')
+        )
+        try {
+            poller.configure(enabled = true, channelId = "", chatMode = "live", videoId = "vid12345678")
+            assertTrue(waiting.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("/live_chat?v=vid12345678", server.takeRequest().path)
+            assertFalse(states.contains(com.babatts.overlay.youtube.YouTubeChatPoller.State.ERROR))
+        } finally {
+            poller.shutdown()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun categoryDefaultsToScienceAndTechnology() {
+        val category = com.babatts.overlay.capture.BroadcastCategory.fromPref(null)
+        assertEquals("28", category.id)
+        assertEquals("Science & Technology", category.label)
+    }
 }
