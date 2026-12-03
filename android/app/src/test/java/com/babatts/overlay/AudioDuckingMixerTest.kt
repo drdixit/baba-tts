@@ -39,7 +39,7 @@ class AudioDuckingMixerTest {
         val mic = encodeStereoSamples(frames, 3_000, 10_000)
         val out = ByteArray(frames * 4)
 
-        val written = mixer.mix(game, tts, mic, game.size, isTtsSpeaking = false, out = out)
+        val written = mixer.mix(game, tts, mic, game.size, duckGame = false, out = out)
         assertEquals(game.size, written)
         assertEquals(1.0f, mixer.currentGain, 0.0001f)
 
@@ -48,13 +48,13 @@ class AudioDuckingMixerTest {
         // Right: -10000*1 - 5000 + 10000*2 = 5000
         assertEquals(5_000, decodeSample(out, 1).toInt())
 
-        // Clipping saturation test: 20000 + 20000 + 10000*2 = 60000 -> clamped to 32767
+        // Overload: TTS keeps its level and the game gets the rest (12767 of 25000), both channels alike.
         val loudGame = encodeStereoSamples(1, 20_000, -25_000)
         val loudTts = encodeStereoSamples(1, 20_000, -20_000)
         val loudOut = ByteArray(4)
-        mixer.mix(loudGame, loudTts, null, 4, isTtsSpeaking = false, out = loudOut)
-        assertEquals(Short.MAX_VALUE, decodeSample(loudOut, 0))
-        assertEquals(Short.MIN_VALUE, decodeSample(loudOut, 1))
+        mixer.mix(loudGame, loudTts, null, 4, duckGame = false, out = loudOut)
+        assertEquals(30_214, decodeSample(loudOut, 0).toInt())
+        assertEquals(-32_767, decodeSample(loudOut, 1).toInt())
     }
 
     @Test
@@ -78,7 +78,7 @@ class AudioDuckingMixerTest {
 
         var prevGain = mixer.currentGain
         repeat(4) { // 4 * 20 ms = 80 ms attack
-            mixer.mix(game, silence, null, chunkBytes, isTtsSpeaking = true, out = out)
+            mixer.mix(game, silence, null, chunkBytes, duckGame = true, out = out)
             assertTrue(mixer.currentGain < prevGain)
             // Every stereo frame must apply identical gain to L and R
             for (f in 0 until chunkFrames) {
@@ -95,7 +95,7 @@ class AudioDuckingMixerTest {
         // Now release over 400 ms (20 * 20 ms chunks)
         prevGain = mixer.currentGain
         repeat(20) {
-            mixer.mix(game, silence, null, chunkBytes, isTtsSpeaking = false, out = out)
+            mixer.mix(game, silence, null, chunkBytes, duckGame = false, out = out)
             assertTrue(mixer.currentGain > prevGain)
             prevGain = mixer.currentGain
         }
@@ -144,12 +144,12 @@ class AudioDuckingMixerTest {
         val out = ByteArray(chunkBytes)
 
         // With ttsGain = 0f, TTS is completely muted; game + mic = 3000
-        mixer.mix(game, tts, mic, chunkBytes, isTtsSpeaking = false, out = out, ttsGain = 0.0f)
+        mixer.mix(game, tts, mic, chunkBytes, duckGame = false, out = out, ttsGain = 0.0f)
         assertEquals(3_000, decodeSample(out, 0).toInt())
 
         // Ramp ttsGain to 0.25f over 40 ms (2 chunks) -> game + mic (3000) + 10000*0.25 (2500) = ~5500
         repeat(3) {
-            mixer.mix(game, tts, mic, chunkBytes, isTtsSpeaking = false, out = out, ttsGain = 0.25f)
+            mixer.mix(game, tts, mic, chunkBytes, duckGame = false, out = out, ttsGain = 0.25f)
         }
         assertEquals(0.25f, mixer.currentTtsGain, 0.02f)
         val endSample = decodeSample(out, (chunkFrames - 1) * 2).toInt()

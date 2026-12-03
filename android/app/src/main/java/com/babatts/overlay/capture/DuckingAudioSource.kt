@@ -31,7 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * the phone's hardware Media volume.
  *
  * - Ducking enabled (`duckingEnabled = true`): captures game/other apps excluding TTS UIDs and ducks
- *   game audio smoothly by ~10 dB while TTS is speaking with non-zero stream TTS volume.
+ *   game audio smoothly by ~10 dB while TTS is speaking with non-zero stream TTS volume, or while
+ *   the user talks into the microphone.
  * - Ducking disabled (`duckingEnabled = false` or `excludeUid` fallback): captures unfiltered playback
  *   (safe against double-TTS because Baba's local `AudioTrack` sets `ALLOW_CAPTURE_BY_NONE`) and
  *   mixes direct TTS from [TtsStreamAudioBus] without ducking game audio.
@@ -131,6 +132,13 @@ class DuckingAudioSource(
         var systemSuppressor: NoiseSuppressor? = null
         @Volatile
         var alive: Boolean = false
+        /** Until when ([System.nanoTime]) the game makes room because the user talks; 0 if never. */
+        @Volatile
+        var talkingUntilNanos: Long = 0L
+        val voiceDetector = MicVoiceDetector()
+
+        fun isTalking(): Boolean = talkingUntilNanos.let { it != 0L && System.nanoTime() - it < 0 }
+
         /** Once started, the reader thread owns the native objects and releases them when it ends. */
         var thread: Thread? = null
 
@@ -497,6 +505,17 @@ class DuckingAudioSource(
                 if (n > 0) {
                     val active = reducer
                     if (active != null) active.process(temp, n, emit) else session.ring.write(temp, 0, n)
+                    // RNNoise has no opinion on a read too short to finish one of its frames.
+                    val talking = (active == null || active.lastVoice != null) &&
+                        session.voiceDetector.isTalking(
+                            rms = TtsCaptureMonitor.calculatePcm16Rms(temp, n),
+                            blockMs = (n.toDouble() / bytesPerFrame) * 1000.0 / configuredSampleRate,
+                            voice = active?.lastVoice
+                        )
+                    if (talking) {
+                        session.talkingUntilNanos =
+                            System.nanoTime() + MicVoiceDetector.HOLD_MS * 1_000_000L
+                    }
                 } else if (n < 0) {
                     if (session.alive) {
                         Log.w(TAG, "Mic AudioRecord read returned $n")
@@ -591,13 +610,19 @@ class DuckingAudioSource(
                 }
             }
 
-            val shouldDuckGame = !duckingDisabled && ttsBusActiveNow && ttsGain > 0f
+            val duckForTts = !duckingDisabled && ttsBusActiveNow && ttsGain > 0f
+            // If TTS may be part of the game feed, talking must not turn it down with the game, and
+            // the TTS the mic picked up from the speaker must not count as talking afterwards.
+            val ttsMayBeInGame = duckingDisabled && ttsSpeakingNow
+            if (ttsMayBeInGame) mic?.talkingUntilNanos = 0L
+            val duckForMic = duckingEnabled && !ttsMayBeInGame && mic != null && mic.isTalking() &&
+                MicAudioControls.gain > 0f
             val mixedBytes = mixer.mix(
                 game = gameBuf,
                 tts = ttsBuf,
                 mic = if (mic != null) micBuf else null,
                 byteCount = n,
-                isTtsSpeaking = shouldDuckGame,
+                duckGame = duckForTts || duckForMic,
                 out = outBuf,
                 ttsGain = ttsGain,
                 micGain = MicAudioControls.gain

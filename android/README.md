@@ -117,10 +117,10 @@ The app captures the Android display alongside internal audio (games + Baba TTS 
 - **Video Bitrate:** **Auto** (starts at 3 Mbps for 720p / 5 Mbps for 1080p and adapts to network congestion while streaming) or fixed presets (**2M**, **3M**, **5M**, **8M**). Note that when saving a copy while live, *Auto* congestion scaling also applies to the local MP4 file.
 - **Frame:** *Fit* adds black bars; *Fill* crops the edges to fill the frame.
 - **Facecam (Front Camera PiP):** toggles a rounded small front-camera corner over the recorded/streamed frame (composited inside the OpenGL encode pipeline so your phone screen stays unobstructed and Fill-mode cropping never cuts off corner cameras). Supports **TL / TR / BL / BR** presets, free dragging anywhere inside the stage preview, **S / M / L / XL / XXL** sizes, and **Mirror Selfie View** — all adjustable **live during an active stream**. If camera permission is denied or no front camera exists, the stream continues screen-only with a non-fatal warning.
-- **Mic volume:** 0–200% with a live level meter. Changes are heard at once, also in the middle of a stream or recording.
+- **Mic volume:** 0–200% with a live level meter. Changes are heard at once, also in the middle of a stream or recording. A hard limiter keeps the mic at or below −3 dBFS.
 - **Noise removal:** **Off**, **Standard** (the phone's own) or **Strong** ([RNNoise](https://github.com/xiph/rnnoise), runs on the phone). Can be switched while live.
-- **Auto-Duck Game Audio:** lowers game audio to 30% under TTS and comes back after.
-- **Viewers always hear TTS:** the app checks the captured audio live. If TTS isn't reaching the recording or stream (a voice app blocking capture, a phone that can't separate the audio), it stops ducking and shows a warning on the card and in the notification. Only your own overlay Mute silences TTS on purpose.
+- **Auto-Duck Phone Audio:** lowers game and other phone audio to 30% while TTS speaks or you talk into the mic, and comes back after. Mic and TTS always come first: if everything together would overload, only the phone audio is turned down. Use headphones: without them, loud game sound picked up by the mic can also trigger ducking.
+- **Viewers always hear TTS:** the app checks the captured audio live. If TTS isn't reaching the recording or stream (a voice app blocking capture, a phone that can't separate the audio), it stops ducking for TTS and shows a warning on the card and in the notification. Only your own overlay Mute silences TTS on purpose.
 - **Privacy** for broadcasts created by sign-in defaults to **Public**; change it on the card.
 - **Stream key** is encrypted with the Android Keystore and excluded from backups.
 

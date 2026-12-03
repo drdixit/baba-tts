@@ -4,16 +4,16 @@ import android.util.Log
 
 /** Removes noise from one 10 ms mono frame in place. Not thread-safe. */
 interface FrameDenoiser {
-    fun process(frame: FloatArray)
+    /** Returns how likely the frame holds a voice, 0..1. */
+    fun process(frame: FloatArray): Float
     fun close()
 }
 
 /** RNNoise (neural noise removal), built from app/src/main/cpp/rnnoise. 48 kHz only. */
 class RnNoise private constructor(private var handle: Long) : FrameDenoiser {
 
-    override fun process(frame: FloatArray) {
-        if (handle != 0L) nativeProcess(handle, frame)
-    }
+    override fun process(frame: FloatArray): Float =
+        if (handle != 0L) nativeProcess(handle, frame) else 0f
 
     override fun close() {
         nativeDestroy(handle)
@@ -45,6 +45,6 @@ class RnNoise private constructor(private var handle: Long) : FrameDenoiser {
         private external fun nativeDestroy(handle: Long)
 
         @JvmStatic
-        private external fun nativeProcess(handle: Long, data: FloatArray)
+        private external fun nativeProcess(handle: Long, data: FloatArray): Float
     }
 }

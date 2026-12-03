@@ -22,6 +22,9 @@ import android.graphics.Outline
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.text.StaticLayout
+import android.widget.TextView
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -2438,6 +2441,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        reserveLines(
+            binding.textMicLevelHint,
+            R.string.mic_level_idle, R.string.mic_level_unmeasured, R.string.mic_level_live,
+            R.string.mic_level_loud, R.string.mic_level_muted
+        )
+        reserveLines(
+            binding.textMicNoiseHint,
+            R.string.mic_noise_hint_off, R.string.mic_noise_hint_standard,
+            R.string.mic_noise_hint_strong, R.string.mic_noise_hint_unavailable
+        )
         binding.textLicences.setOnClickListener { showLicences() }
         binding.switchCaptureMic.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
@@ -3376,10 +3389,27 @@ class MainActivity : AppCompatActivity() {
     private var micMeterLevel = 0f
     private var micMeterHint = 0
     private var micMeterColor = 0
+    private var micLoudUntil = 0L
     private val micMeterTick = object : Runnable {
         override fun run() {
             updateMicMeter()
             if (micMeterRunning) mainHandler.postDelayed(this, 100L)
+        }
+    }
+
+    /** Keeps [view] as tall as its longest text, so a change doesn't move what is below it. */
+    private fun reserveLines(view: TextView, vararg texts: Int) {
+        view.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val width = right - left - view.paddingLeft - view.paddingRight
+            if (width <= 0 || right - left == oldRight - oldLeft && view.minLines > 1) return@addOnLayoutChangeListener
+            val lines = texts.maxOf { id ->
+                val text = getString(id)
+                StaticLayout.Builder.obtain(text, 0, text.length, view.paint, width)
+                    .setBreakStrategy(view.breakStrategy)
+                    .setHyphenationFrequency(view.hyphenationFrequency)
+                    .build().lineCount
+            }
+            if (lines != view.minLines) view.post { view.minLines = lines }
         }
     }
 
@@ -3421,6 +3451,7 @@ class MainActivity : AppCompatActivity() {
         // Drop the peak collected while nobody was looking.
         MicAudioControls.takeLevel()
         micMeterLevel = 0f
+        micLoudUntil = 0L
         mainHandler.removeCallbacks(micMeterTick)
         if (run) mainHandler.post(micMeterTick) else updateMicMeter()
     }
@@ -3430,7 +3461,10 @@ class MainActivity : AppCompatActivity() {
         // Rises at once, falls slowly, so short peaks stay readable.
         micMeterLevel = if (measured) maxOf(MicAudioControls.takeLevel(), micMeterLevel * 0.8f) else 0f
         binding.meterMic.setProgressCompat((micMeterLevel * 100).roundToInt().coerceIn(0, 100), false)
-        val loud = micMeterLevel > 0.9f
+        val now = SystemClock.elapsedRealtime()
+        // Stays a moment, so the text doesn't flicker on every peak.
+        if (micMeterLevel >= 0.999f) micLoudUntil = now + 2_000L
+        val loud = measured && MicAudioControls.volumePercent > 0 && now < micLoudUntil
         val hint = when {
             MicAudioControls.volumePercent == 0 -> R.string.mic_level_muted
             micMeterRunning && !measured -> R.string.mic_level_unmeasured
