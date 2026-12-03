@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -26,6 +28,11 @@ object ScreenCaptureManager {
     private const val PREF_BITRATE = "capture_bitrate"
     private const val PREF_DUCKING_ENABLED = "capture_ducking_enabled"
     private const val PREF_STREAM_TTS_VOLUME = "capture_stream_tts_volume"
+    private const val PREF_CAMERA_ENABLED = "capture_camera_enabled"
+    private const val PREF_CAMERA_POS_X = "capture_camera_pos_x"
+    private const val PREF_CAMERA_POS_Y = "capture_camera_pos_y"
+    private const val PREF_CAMERA_SIZE = "capture_camera_size"
+    private const val PREF_CAMERA_MIRROR = "capture_camera_mirror"
     private const val PREF_YT_SIGNED_IN = "capture_yt_signed_in"
     private const val PREF_YT_CHANNEL_ID = "capture_yt_channel_id"
     private const val PREF_YT_CHANNEL_TITLE = "capture_yt_channel_title"
@@ -40,6 +47,41 @@ object ScreenCaptureManager {
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasCameraPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Volatile
+    private var cachedHasFrontCamera: Boolean? = null
+
+    fun hasFrontCamera(context: Context): Boolean {
+        cachedHasFrontCamera?.let { return it }
+        return refreshFrontCameraCache(context)
+    }
+
+    fun peekFrontCameraAvailable(context: Context): Boolean {
+        cachedHasFrontCamera?.let { return it }
+        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
+    }
+
+    fun refreshFrontCameraCache(context: Context): Boolean {
+        return try {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return false
+            val result = manager.cameraIdList.any { id ->
+                val chars = manager.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+            }
+            cachedHasFrontCamera = result
+            result
+        } catch (_: Exception) {
+            cachedHasFrontCamera ?: false
+        }
     }
 
     fun getPrefs(context: Context): SharedPreferences {
@@ -135,6 +177,51 @@ object ScreenCaptureManager {
         TtsStreamAudioBus.setStreamVolumePercent(clamped)
     }
 
+    fun loadCameraEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(PREF_CAMERA_ENABLED, false)
+    }
+
+    fun saveCameraEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(PREF_CAMERA_ENABLED, enabled).apply()
+    }
+
+    fun loadCameraSize(context: Context): CameraPipSize {
+        return CameraPipSize.fromPref(
+            getPrefs(context).getString(PREF_CAMERA_SIZE, CaptureConfig.DEFAULT_CAMERA_SIZE.prefValue)
+        )
+    }
+
+    fun saveCameraSize(context: Context, size: CameraPipSize) {
+        getPrefs(context).edit().putString(PREF_CAMERA_SIZE, size.prefValue).apply()
+    }
+
+    fun loadCameraPosX(context: Context): Float {
+        return getPrefs(context)
+            .getFloat(PREF_CAMERA_POS_X, CaptureConfig.DEFAULT_CAMERA_POS_X)
+            .coerceIn(0f, 1f)
+    }
+
+    fun loadCameraPosY(context: Context): Float {
+        return getPrefs(context)
+            .getFloat(PREF_CAMERA_POS_Y, CaptureConfig.DEFAULT_CAMERA_POS_Y)
+            .coerceIn(0f, 1f)
+    }
+
+    fun saveCameraPosition(context: Context, posX: Float, posY: Float) {
+        getPrefs(context).edit()
+            .putFloat(PREF_CAMERA_POS_X, posX.coerceIn(0f, 1f))
+            .putFloat(PREF_CAMERA_POS_Y, posY.coerceIn(0f, 1f))
+            .apply()
+    }
+
+    fun loadCameraMirror(context: Context): Boolean {
+        return getPrefs(context).getBoolean(PREF_CAMERA_MIRROR, CaptureConfig.DEFAULT_CAMERA_MIRROR)
+    }
+
+    fun saveCameraMirror(context: Context, mirror: Boolean) {
+        getPrefs(context).edit().putBoolean(PREF_CAMERA_MIRROR, mirror).apply()
+    }
+
     fun isYouTubeSignedIn(context: Context): Boolean {
         val prefs = getPrefs(context)
         return prefs.getBoolean(PREF_YT_SIGNED_IN, false) &&
@@ -217,7 +304,12 @@ object ScreenCaptureManager {
         quality: CaptureQuality = CaptureConfig.DEFAULT_QUALITY,
         bitrate: CaptureBitrate = CaptureConfig.DEFAULT_BITRATE,
         duckingEnabled: Boolean = true,
-        youtubeBroadcastId: String? = null
+        youtubeBroadcastId: String? = null,
+        cameraEnabled: Boolean = false,
+        cameraSize: CameraPipSize = CaptureConfig.DEFAULT_CAMERA_SIZE,
+        cameraPosX: Float = CaptureConfig.DEFAULT_CAMERA_POS_X,
+        cameraPosY: Float = CaptureConfig.DEFAULT_CAMERA_POS_Y,
+        cameraMirror: Boolean = CaptureConfig.DEFAULT_CAMERA_MIRROR
     ): Boolean {
         // Never start the service without valid consent or on unsupported APIs: the
         // mediaProjection FGS type would throw, or the service could not call startForeground.
@@ -235,12 +327,41 @@ object ScreenCaptureManager {
             putExtra(ScreenCaptureService.EXTRA_QUALITY, quality.prefValue)
             putExtra(ScreenCaptureService.EXTRA_BITRATE, bitrate.prefValue)
             putExtra(ScreenCaptureService.EXTRA_DUCKING_ENABLED, duckingEnabled)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_ENABLED, cameraEnabled)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_SIZE, cameraSize.prefValue)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_X, cameraPosX.coerceIn(0f, 1f))
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_Y, cameraPosY.coerceIn(0f, 1f))
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_MIRROR, cameraMirror)
             if (!youtubeBroadcastId.isNullOrBlank()) {
                 putExtra(ScreenCaptureService.EXTRA_YOUTUBE_BROADCAST_ID, youtubeBroadcastId)
             }
         }
         ContextCompat.startForegroundService(context, intent)
         return true
+    }
+
+    fun updateCameraConfig(
+        context: Context,
+        enabled: Boolean,
+        size: CameraPipSize,
+        posX: Float,
+        posY: Float,
+        mirror: Boolean
+    ) {
+        if (!isSupportedApi()) return
+        val intent = Intent(context, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_UPDATE_CAMERA
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_ENABLED, enabled)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_SIZE, size.prefValue)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_X, posX.coerceIn(0f, 1f))
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_Y, posY.coerceIn(0f, 1f))
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_MIRROR, mirror)
+        }
+        try {
+            context.startService(intent)
+        } catch (_: IllegalStateException) {
+            // Capture service is not currently running
+        }
     }
 
     fun stopCapture(context: Context) {

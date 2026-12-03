@@ -162,7 +162,9 @@ data class CaptureStatus(
     val reconnectAttempt: Int = 0,
     val maxReconnectAttempts: Int = CaptureConfig.MAX_RECONNECT_ATTEMPTS,
     val savedFileName: String? = null,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val cameraActive: Boolean = false,
+    val cameraWarning: String? = null
 )
 
 data class VideoSessionConfig(
@@ -180,6 +182,58 @@ data class PreparedVideoResult(
     val config: VideoSessionConfig
 )
 
+enum class CameraPipSize(
+    val prefValue: String,
+    val shortName: String,
+    val shortEdgeFraction: Float
+) {
+    SMALL("small", "Small", 0.22f),
+    MEDIUM("medium", "Medium", 0.28f),
+    LARGE("large", "Large", 0.36f);
+
+    companion object {
+        fun fromPref(value: String?): CameraPipSize {
+            return entries.firstOrNull { it.prefValue.equals(value?.trim(), ignoreCase = true) } ?: MEDIUM
+        }
+    }
+}
+
+enum class CameraPipCorner(
+    val prefValue: String,
+    val shortName: String,
+    val posX: Float,
+    val posY: Float
+) {
+    TOP_LEFT("top_left", "Top-L", 0f, 0f),
+    TOP_RIGHT("top_right", "Top-R", 1f, 0f),
+    BOTTOM_LEFT("bottom_left", "Bot-L", 0f, 1f),
+    BOTTOM_RIGHT("bottom_right", "Bot-R", 1f, 1f),
+    CUSTOM("custom", "Custom", 1f, 0f);
+
+    companion object {
+        fun fromPref(value: String?): CameraPipCorner {
+            return entries.firstOrNull { it.prefValue.equals(value?.trim(), ignoreCase = true) } ?: TOP_RIGHT
+        }
+    }
+}
+
+/** Normalized [0..1] rectangle inside the encoded stream frame (origin top-left). */
+data class CameraPipRect(
+    val leftNorm: Float,
+    val topNorm: Float,
+    val widthNorm: Float,
+    val heightNorm: Float
+) {
+    val rightNorm: Float get() = leftNorm + widthNorm
+    val bottomNorm: Float get() = topNorm + heightNorm
+}
+
+data class CameraSizeOption(
+    val width: Int,
+    val height: Int,
+    val fps30Supported: Boolean = true
+)
+
 sealed class StreamTargetResult {
     data class Valid(val rtmpUrl: String) : StreamTargetResult()
     data class Invalid(val reason: String) : StreamTargetResult()
@@ -191,6 +245,14 @@ object CaptureConfig {
     val DEFAULT_ORIENTATION = CaptureOrientation.VERTICAL
     val DEFAULT_QUALITY = CaptureQuality.Q720P30
     val DEFAULT_BITRATE = CaptureBitrate.AUTO
+    val DEFAULT_CAMERA_SIZE = CameraPipSize.MEDIUM
+    val DEFAULT_CAMERA_CORNER = CameraPipCorner.TOP_RIGHT
+    const val DEFAULT_CAMERA_POS_X = 1f
+    const val DEFAULT_CAMERA_POS_Y = 0f
+    const val DEFAULT_CAMERA_MIRROR = true
+    const val DEFAULT_CAMERA_FPS = 30
+    const val CAMERA_PIP_ASPECT_W_OVER_H = 0.75f // 3:4 portrait facecam card
+    const val CAMERA_PIP_MARGIN_FRACTION = 0.03f
 
     const val VIDEO_BITRATE_BPS = 3_000_000
     const val KEYFRAME_INTERVAL_SEC = 2
@@ -218,9 +280,11 @@ object CaptureConfig {
     const val RECORDING_RELATIVE_PATH = "Movies/BabaTTS"
     const val RECORDING_MIME_TYPE = "video/mp4"
 
-    // Matches android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION (0x20)
-    // and FOREGROUND_SERVICE_TYPE_MICROPHONE (0x80) without requiring Android framework stubs in JVM tests.
+    // Matches android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION (0x20),
+    // FOREGROUND_SERVICE_TYPE_CAMERA (0x40), and FOREGROUND_SERVICE_TYPE_MICROPHONE (0x80)
+    // without requiring Android framework stubs in JVM tests.
     const val FGS_TYPE_MEDIA_PROJECTION = 1 shl 5
+    const val FGS_TYPE_CAMERA = 1 shl 6
     const val FGS_TYPE_MICROPHONE = 1 shl 7
 
     /**
@@ -451,13 +515,147 @@ object CaptureConfig {
     fun computeForegroundServiceTypes(
         sdkInt: Int,
         micEnabled: Boolean,
-        micPermissionGranted: Boolean
+        micPermissionGranted: Boolean,
+        cameraEnabled: Boolean = false,
+        cameraPermissionGranted: Boolean = false
     ): Int {
         if (sdkInt < MIN_CAPTURE_API) return 0
         var types = FGS_TYPE_MEDIA_PROJECTION
         if (sdkInt >= 30 && micEnabled && micPermissionGranted) {
             types = types or FGS_TYPE_MICROPHONE
         }
+        if (sdkInt >= 30 && cameraEnabled && cameraPermissionGranted) {
+            types = types or FGS_TYPE_CAMERA
+        }
         return types
+    }
+
+    /**
+     * Computes normalized [0..1] top-left rectangle for the front-camera PiP inside a stream frame
+     * of [frameWidth] x [frameHeight]. [posX] and [posY] in [0..1] represent normalized travel
+     * within safe edge margins so corner anchors survive orientation and size changes intact.
+     */
+    fun computeCameraPipRect(
+        frameWidth: Int,
+        frameHeight: Int,
+        size: CameraPipSize,
+        posX: Float,
+        posY: Float,
+        marginFraction: Float = CAMERA_PIP_MARGIN_FRACTION
+    ): CameraPipRect {
+        val safeW = frameWidth.coerceAtLeast(16).toFloat()
+        val safeH = frameHeight.coerceAtLeast(16).toFloat()
+        val shortEdge = minOf(safeW, safeH)
+        var pipW = (shortEdge * size.shortEdgeFraction).coerceAtLeast(16f)
+        var pipH = pipW / CAMERA_PIP_ASPECT_W_OVER_H
+        val maxPipH = safeH * 0.8f
+        if (pipH > maxPipH) {
+            pipH = maxPipH
+            pipW = pipH * CAMERA_PIP_ASPECT_W_OVER_H
+        }
+        val widthNorm = (pipW / safeW).coerceIn(0.05f, 0.9f)
+        val heightNorm = (pipH / safeH).coerceIn(0.05f, 0.9f)
+        val marginX = (shortEdge * marginFraction / safeW).coerceIn(0f, (1f - widthNorm) / 2f)
+        val marginY = (shortEdge * marginFraction / safeH).coerceIn(0f, (1f - heightNorm) / 2f)
+        val spanX = (1f - widthNorm - 2f * marginX).coerceAtLeast(0f)
+        val spanY = (1f - heightNorm - 2f * marginY).coerceAtLeast(0f)
+        val leftNorm = marginX + posX.coerceIn(0f, 1f) * spanX
+        val topNorm = marginY + posY.coerceIn(0f, 1f) * spanY
+        return CameraPipRect(leftNorm, topNorm, widthNorm, heightNorm)
+    }
+
+    fun cornerForPosition(posX: Float, posY: Float, tolerance: Float = 0.04f): CameraPipCorner {
+        val x = posX.coerceIn(0f, 1f)
+        val y = posY.coerceIn(0f, 1f)
+        return when {
+            x <= tolerance && y <= tolerance -> CameraPipCorner.TOP_LEFT
+            x >= 1f - tolerance && y <= tolerance -> CameraPipCorner.TOP_RIGHT
+            x <= tolerance && y >= 1f - tolerance -> CameraPipCorner.BOTTOM_LEFT
+            x >= 1f - tolerance && y >= 1f - tolerance -> CameraPipCorner.BOTTOM_RIGHT
+            else -> CameraPipCorner.CUSTOM
+        }
+    }
+
+    /**
+     * Clockwise rotation (0, 90, 180, 270) applied on top of [android.graphics.SurfaceTexture.getTransformMatrix].
+     * Because Android's camera service already bakes front-camera SENSOR_ORIENTATION into the
+     * SurfaceTexture buffer transform, only display rotation compensation (`(360 - displayRotationDeg) % 360`)
+     * is needed — matching RootEncoder's `GlStreamInterface`.
+     */
+    fun cameraDisplayCompensationDegrees(displayRotationDegrees: Int): Int {
+        val norm = ((displayRotationDegrees % 360) + 360) % 360
+        return when ((360 - norm) % 360) {
+            90 -> 90
+            180 -> 180
+            270 -> 270
+            else -> 0
+        }
+    }
+
+    /**
+     * Net clockwise rotation (0, 90, 180, 270) from raw sensor coordinates to upright display
+     * orientation; used to determine post-transform sensor aspect orientation for center-cropping.
+     */
+    fun cameraUprightRotationDegrees(sensorOrientation: Int, displayRotationDegrees: Int): Int {
+        val sum = ((sensorOrientation + displayRotationDegrees) % 360 + 360) % 360
+        return when (sum) {
+            90, 180, 270 -> sum
+            else -> 0
+        }
+    }
+
+    /**
+     * Returns UV scale factors `(scaleX, scaleY)` <= 1.0f to center-crop the rotated camera image
+     * into a PiP box of [pipWidthPx] x [pipHeightPx] without stretching.
+     */
+    fun computeCameraAspectCrop(
+        cameraBufferWidth: Int,
+        cameraBufferHeight: Int,
+        uprightRotationDegrees: Int,
+        pipWidthPx: Float,
+        pipHeightPx: Float
+    ): Pair<Float, Float> {
+        if (cameraBufferWidth <= 0 || cameraBufferHeight <= 0 || pipWidthPx <= 0f || pipHeightPx <= 0f) {
+            return 1f to 1f
+        }
+        val rotatedSwap = (uprightRotationDegrees % 180) != 0
+        val camDisplayW = if (rotatedSwap) cameraBufferHeight.toFloat() else cameraBufferWidth.toFloat()
+        val camDisplayH = if (rotatedSwap) cameraBufferWidth.toFloat() else cameraBufferHeight.toFloat()
+        val camAspect = camDisplayW / camDisplayH
+        val pipAspect = pipWidthPx / pipHeightPx
+        return if (camAspect > pipAspect) {
+            (pipAspect / camAspect).coerceIn(0.1f, 1f) to 1f
+        } else {
+            1f to (camAspect / pipAspect).coerceIn(0.1f, 1f)
+        }
+    }
+
+    /**
+     * Selects a modest landscape front-camera resolution (short edge 480..720px, prioritizing 4:3
+     * and 30 fps support) so PiP avoids square crop loss, HAL portrait swaps, and 4K/12MP overhead.
+     */
+    fun selectCameraResolution(available: List<CameraSizeOption>): CameraSizeOption {
+        val validAll = available.filter { it.width > 0 && it.height > 0 }
+        if (validAll.isEmpty()) return CameraSizeOption(640, 480)
+        val fpsFiltered = validAll.filter { it.fps30Supported }.ifEmpty { validAll }
+        val pool = fpsFiltered.filter { it.width >= it.height }.ifEmpty { fpsFiltered }
+
+        fun score(option: CameraSizeOption): Int {
+            val shortEdge = minOf(option.width, option.height)
+            val aspect = maxOf(option.width, option.height).toFloat() / shortEdge.toFloat()
+            val aspectPenalty = (kotlin.math.abs(aspect - (4f / 3f)) * 1000f).toInt()
+            val resolutionPenalty = kotlin.math.abs(shortEdge - 480) * 10
+            return aspectPenalty * 100 + resolutionPenalty + (option.width * option.height) / 1000
+        }
+
+        val inSweetSpot = pool.filter { minOf(it.width, it.height) in 480..720 }
+        if (inSweetSpot.isNotEmpty()) {
+            return inSweetSpot.minBy(::score)
+        }
+        val atLeast480 = pool.filter { minOf(it.width, it.height) >= 480 }
+        if (atLeast480.isNotEmpty()) {
+            return atLeast480.minBy(::score)
+        }
+        return pool.maxBy { it.width * it.height }
     }
 }

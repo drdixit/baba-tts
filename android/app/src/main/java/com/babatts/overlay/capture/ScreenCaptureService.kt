@@ -37,12 +37,15 @@ import com.pedro.encoder.input.sources.audio.AudioSource
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
 import com.pedro.encoder.input.sources.audio.MixAudioSource
 import com.pedro.encoder.input.sources.video.ScreenSource
-import com.pedro.encoder.input.gl.render.filters.CropFilterRender
 import android.hardware.display.DisplayManager
+import android.os.SystemClock
 import android.view.Display
+import android.view.Surface
+import com.pedro.encoder.input.gl.render.filters.CropFilterRender
 import com.pedro.library.base.recording.RecordController
 import com.pedro.library.generic.GenericStream
 import com.pedro.library.util.BitrateAdapter
+import com.pedro.library.view.RenderErrorCallback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +66,7 @@ class ScreenCaptureService : Service() {
 
         const val ACTION_START = "com.babatts.overlay.capture.START"
         const val ACTION_STOP = "com.babatts.overlay.capture.STOP"
+        const val ACTION_UPDATE_CAMERA = "com.babatts.overlay.capture.UPDATE_CAMERA"
         const val ACTION_STATUS_CHANGED = "com.babatts.overlay.capture.STATUS_CHANGED"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
@@ -76,6 +80,11 @@ class ScreenCaptureService : Service() {
         const val EXTRA_BITRATE = "extra_bitrate"
         const val EXTRA_DUCKING_ENABLED = "extra_ducking_enabled"
         const val EXTRA_YOUTUBE_BROADCAST_ID = "extra_youtube_broadcast_id"
+        const val EXTRA_CAMERA_ENABLED = "extra_camera_enabled"
+        const val EXTRA_CAMERA_SIZE = "extra_camera_size"
+        const val EXTRA_CAMERA_POS_X = "extra_camera_pos_x"
+        const val EXTRA_CAMERA_POS_Y = "extra_camera_pos_y"
+        const val EXTRA_CAMERA_MIRROR = "extra_camera_mirror"
 
         private val _statusFlow = MutableStateFlow(CaptureStatus())
         val statusFlow: StateFlow<CaptureStatus> = _statusFlow.asStateFlow()
@@ -103,12 +112,29 @@ class ScreenCaptureService : Service() {
     private var activeAdaptiveBitrate: Boolean = true
     private var activeFallbackNotice: String? = null
     private var activeCaptureWarning: String? = null
+    private var activeCameraWarning: String? = null
     private var isOverlayOffWarningActive: Boolean = false
     private var activeFrameWidth: Int = 0
     private var activeFrameHeight: Int = 0
     private var lastCropDisplayWidth: Int = 0
     private var lastCropDisplayHeight: Int = 0
+    private var lastDisplayRotationDeg: Int = -1
     private var fillCropFilter: CropFilterRender? = null
+    @Volatile
+    private var activeCameraEnabled: Boolean = false
+    private var activeCameraSize: CameraPipSize = CaptureConfig.DEFAULT_CAMERA_SIZE
+    private var activeCameraPosX: Float = CaptureConfig.DEFAULT_CAMERA_POS_X
+    private var activeCameraPosY: Float = CaptureConfig.DEFAULT_CAMERA_POS_Y
+    private var activeCameraMirror: Boolean = CaptureConfig.DEFAULT_CAMERA_MIRROR
+    private var foregroundIncludesCamera: Boolean = false
+    @Volatile
+    private var frontCameraSession: FrontCameraSession? = null
+    @Volatile
+    private var cameraPipFilter: CameraPipFilterRender? = null
+    @Volatile
+    private var cameraOpenRequestedElapsedMs: Long = 0L
+    @Volatile
+    private var lastCameraTeardownElapsedMs: Long = 0L
     private var displayListenerRegistered: Boolean = false
     private var activeYoutubeBroadcastId: String? = null
     /** True once YouTube accepted the RTMP connection for the active broadcast. */
@@ -161,8 +187,13 @@ class ScreenCaptureService : Service() {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Display.DEFAULT_DISPLAY && !isStopping && fillCropFilter != null) {
-                updateFillCropArea()
+            if (displayId == Display.DEFAULT_DISPLAY && isRunning && !isStopping) {
+                if (cameraPipFilter != null) {
+                    updateCameraDisplayRotation()
+                }
+                if (fillCropFilter != null) {
+                    updateFillCropArea()
+                }
             }
         }
     }
@@ -178,6 +209,16 @@ class ScreenCaptureService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopCaptureInternal(errorMessage = null)
+                return START_NOT_STICKY
+            }
+            ACTION_UPDATE_CAMERA -> {
+                if (isRunning && !isStopping) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        handleUpdateCameraIntent(intent)
+                    }
+                } else {
+                    stopSelfIfIdle()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -202,7 +243,7 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                if (!isRunning) stopSelf()
+                if (!isRunning) stopSelfIfIdle()
                 return START_NOT_STICKY
             }
         }
@@ -216,6 +257,19 @@ class ScreenCaptureService : Service() {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         val useMic = requestedMic && micGranted
+        val requestedCamera = intent.getBooleanExtra(EXTRA_CAMERA_ENABLED, false)
+        val cameraGranted = ScreenCaptureManager.hasCameraPermission(this)
+        val hasFrontCamera = ScreenCaptureManager.hasFrontCamera(this)
+        val useCamera = requestedCamera && cameraGranted && hasFrontCamera
+        val cameraSize = CameraPipSize.fromPref(intent.getStringExtra(EXTRA_CAMERA_SIZE))
+        val cameraPosX = intent.getFloatExtra(EXTRA_CAMERA_POS_X, CaptureConfig.DEFAULT_CAMERA_POS_X).coerceIn(0f, 1f)
+        val cameraPosY = intent.getFloatExtra(EXTRA_CAMERA_POS_Y, CaptureConfig.DEFAULT_CAMERA_POS_Y).coerceIn(0f, 1f)
+        val cameraMirror = intent.getBooleanExtra(EXTRA_CAMERA_MIRROR, CaptureConfig.DEFAULT_CAMERA_MIRROR)
+        val cameraStartWarning = when {
+            requestedCamera && !cameraGranted -> getString(R.string.capture_warning_camera_permission)
+            requestedCamera && !hasFrontCamera -> getString(R.string.capture_warning_no_front_camera)
+            else -> null
+        }
         val mode = CaptureMode.fromPref(intent.getStringExtra(EXTRA_MODE))
         val streamUrl = intent.getStringExtra(EXTRA_STREAM_URL).orEmpty()
         val frameFit = FrameFit.fromPref(intent.getStringExtra(EXTRA_FRAME_FIT))
@@ -237,8 +291,8 @@ class ScreenCaptureService : Service() {
             Log.w(TAG, "Ignoring ACTION_START while a capture session is active")
             return
         }
-        // Tear down any leftover session first: cleanupResources() leaves the foreground state,
-        // and on Android 14+ getMediaProjection() below needs it.
+        // Tear down any leftover session first so resources release cleanly before reacquiring
+        // MediaProjection on Android 14+.
         if (genericStream != null || mediaProjection != null) {
             mainHandler.removeCallbacksAndMessages(null)
             cleanupResources(stopService = false)
@@ -250,26 +304,54 @@ class ScreenCaptureService : Service() {
         // deletes the never-live broadcast instead of orphaning it on YouTube.
         activeYoutubeBroadcastId = youtubeBroadcastId
         activeBroadcastWentLive = false
+        var effectiveUseCamera = useCamera
+        var effectiveCameraWarning = cameraStartWarning
+        foregroundIncludesCamera = useCamera
 
         // Android 14+ requires calling startForeground with matching types BEFORE getMediaProjection.
-        // The mediaProjection FGS type itself requires valid consent, so a failure here must not crash.
+        // If camera FGS eligibility fails (e.g. strict while-in-use gate), retry screen-only so capture continues.
         try {
             startForegroundWithState(
                 statusText = "Starting capture…",
                 micEnabled = useMic,
-                micGranted = micGranted
+                micGranted = micGranted,
+                cameraEnabled = useCamera,
+                cameraGranted = cameraGranted
             )
-        } catch (e: Exception) {
-            Log.e(TAG, "Unable to enter foreground for screen capture", e)
-            val orphanBroadcastId = activeYoutubeBroadcastId
-            activeYoutubeBroadcastId = null
-            activeBroadcastWentLive = false
-            emitStatus(CaptureStatus(state = CaptureState.ERROR, message = "Unable to start screen capture"))
-            if (!orphanBroadcastId.isNullOrBlank()) {
-                finishBroadcastAsync(orphanBroadcastId, wentLive = false)
+        } catch (cameraFgsError: Exception) {
+            var foregroundEntered = false
+            if (useCamera) {
+                Log.w(TAG, "Camera FGS type rejected at start; falling back to screen-only", cameraFgsError)
+                effectiveUseCamera = false
+                foregroundIncludesCamera = false
+                effectiveCameraWarning = getString(R.string.capture_warning_camera_fgs_blocked)
+                try {
+                    startForegroundWithState(
+                        statusText = "Starting capture…",
+                        micEnabled = useMic,
+                        micGranted = micGranted,
+                        cameraEnabled = false,
+                        cameraGranted = false
+                    )
+                    foregroundEntered = true
+                } catch (baseError: Exception) {
+                    Log.e(TAG, "Unable to enter foreground for screen-only fallback", baseError)
+                }
+            } else {
+                Log.e(TAG, "Unable to enter foreground for screen capture", cameraFgsError)
             }
-            stopSelfIfIdle()
-            return
+            if (!foregroundEntered) {
+                val orphanBroadcastId = activeYoutubeBroadcastId
+                activeYoutubeBroadcastId = null
+                activeBroadcastWentLive = false
+                foregroundIncludesCamera = false
+                emitStatus(CaptureStatus(state = CaptureState.ERROR, message = "Unable to start screen capture"))
+                if (!orphanBroadcastId.isNullOrBlank()) {
+                    finishBroadcastAsync(orphanBroadcastId, wentLive = false)
+                }
+                stopSelfIfIdle()
+                return
+            }
         }
 
         if (resultCode != Activity.RESULT_OK || resultData == null) {
@@ -292,7 +374,13 @@ class ScreenCaptureService : Service() {
         activeMode = mode
         activeStreamUrl = streamUrl
         activeMicEnabled = useMic
+        activeCameraEnabled = effectiveUseCamera
+        activeCameraSize = cameraSize
+        activeCameraPosX = cameraPosX
+        activeCameraPosY = cameraPosY
+        activeCameraMirror = cameraMirror
         activeCaptureWarning = null
+        activeCameraWarning = effectiveCameraWarning
         isOverlayOffWarningActive = !FloatingOverlayService.isRunning
         reconnectAttempt = 0
         acquireWakeLock()
@@ -369,6 +457,21 @@ class ScreenCaptureService : Service() {
                 audioSource
             )
             genericStream = stream
+            stream.getGlInterface().setRenderErrorCallback(object : RenderErrorCallback {
+                override fun onRenderError(error: RuntimeException) {
+                    Log.e(TAG, "RootEncoder GL error", error)
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping) return@post
+                        val withinCameraTeardownGrace = lastCameraTeardownElapsedMs > 0L &&
+                            SystemClock.elapsedRealtime() - lastCameraTeardownElapsedMs < 2_000L
+                        if (activeCameraEnabled || cameraPipFilter != null) {
+                            handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
+                        } else if (!withinCameraTeardownGrace) {
+                            failAndStop("Video encoder render error")
+                        }
+                    }
+                }
+            })
 
             val preparedVideo = CaptureConfig.prepareVideoWithFallback(
                 orientation = requestedOrientation,
@@ -431,8 +534,14 @@ class ScreenCaptureService : Service() {
                 return
             }
 
+            activeFrameWidth = videoConfig.width
+            activeFrameHeight = videoConfig.height
             if (frameFit == FrameFit.FILL) {
                 applyFillCrop(stream, videoConfig.width, videoConfig.height)
+            }
+            ensureDisplayListenerRegistered()
+            if (activeCameraEnabled) {
+                startCameraPipeline(stream, generation)
             }
 
             if (activeAdaptiveBitrate && mode.includesStream) {
@@ -601,21 +710,253 @@ class ScreenCaptureService : Service() {
      */
     private fun applyFillCrop(stream: GenericStream, frameWidth: Int, frameHeight: Int) {
         try {
-            val displayManager = getSystemService(DisplayManager::class.java) ?: return
+            if (getSystemService(DisplayManager::class.java) == null) return
             activeFrameWidth = frameWidth
             activeFrameHeight = frameHeight
             lastCropDisplayWidth = 0
             lastCropDisplayHeight = 0
             val crop = CropFilterRender()
-            stream.getGlInterface().addFilter(crop)
+            // Keep Fill crop at index 0 so corner camera PiP filters render after edge cropping.
+            stream.getGlInterface().addFilter(0, crop)
             fillCropFilter = crop
             updateFillCropArea()
-            if (!displayListenerRegistered) {
-                displayManager.registerDisplayListener(displayListener, mainHandler)
-                displayListenerRegistered = true
-            }
+            ensureDisplayListenerRegistered()
         } catch (e: Exception) {
             Log.w(TAG, "Unable to apply fill crop; keeping black bars", e)
+        }
+    }
+
+    private fun ensureDisplayListenerRegistered() {
+        if (displayListenerRegistered) return
+        val displayManager = getSystemService(DisplayManager::class.java) ?: return
+        displayManager.registerDisplayListener(displayListener, mainHandler)
+        displayListenerRegistered = true
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun handleUpdateCameraIntent(intent: Intent) {
+        val requestedEnabled = intent.getBooleanExtra(EXTRA_CAMERA_ENABLED, activeCameraEnabled)
+        activeCameraSize = CameraPipSize.fromPref(intent.getStringExtra(EXTRA_CAMERA_SIZE))
+        activeCameraPosX = intent.getFloatExtra(EXTRA_CAMERA_POS_X, activeCameraPosX).coerceIn(0f, 1f)
+        activeCameraPosY = intent.getFloatExtra(EXTRA_CAMERA_POS_Y, activeCameraPosY).coerceIn(0f, 1f)
+        activeCameraMirror = intent.getBooleanExtra(EXTRA_CAMERA_MIRROR, activeCameraMirror)
+
+        val stream = genericStream ?: return
+        cameraPipFilter?.let { filter ->
+            updateCameraPipGeometry(filter)
+            filter.setMirrorHorizontal(activeCameraMirror)
+        }
+
+        if (requestedEnabled && activeCameraEnabled && cameraPipFilter != null) {
+            return
+        }
+
+        if (!requestedEnabled) {
+            activeCameraEnabled = false
+            activeCameraWarning = null
+            closeCameraPipeline()
+            refreshCurrentRunningState()
+            return
+        }
+
+        val cameraGranted = ScreenCaptureManager.hasCameraPermission(this)
+        val hasFrontCamera = ScreenCaptureManager.hasFrontCamera(this)
+        if (!cameraGranted) {
+            handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_permission))
+            return
+        }
+        if (!hasFrontCamera) {
+            handleCameraRuntimeIssue(getString(R.string.capture_warning_no_front_camera))
+            return
+        }
+
+        if (!foregroundIncludesCamera) {
+            try {
+                val micGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                val current = _statusFlow.value
+                val statusText = current.message.takeIf { current.state.isActive } ?: "Capture active"
+                startForegroundWithState(
+                    statusText = statusText,
+                    micEnabled = activeMicEnabled,
+                    micGranted = micGranted,
+                    cameraEnabled = true,
+                    cameraGranted = true
+                )
+                foregroundIncludesCamera = true
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to promote foreground service for mid-stream camera", e)
+                handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_fgs_blocked))
+                return
+            }
+        }
+
+        activeCameraEnabled = true
+        activeCameraWarning = null
+        ensureDisplayListenerRegistered()
+        if (cameraPipFilter == null) {
+            startCameraPipeline(stream, sessionGeneration)
+        } else {
+            cameraPipFilter?.setCameraEnabled(true)
+        }
+        refreshCurrentRunningState()
+    }
+
+    private fun startCameraPipeline(stream: GenericStream, generation: Int) {
+        if (generation != sessionGeneration || isStopping || !activeCameraEnabled) return
+        closeCameraPipeline(waitForClose = false)
+        try {
+            lateinit var filter: CameraPipFilterRender
+            lateinit var session: FrontCameraSession
+            session = FrontCameraSession(
+                context = applicationContext,
+                onOpened = { bufW, bufH, sensorOrientation ->
+                    Log.i(TAG, "Front camera opened for PiP (${bufW}x${bufH})")
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@post
+                        filter.setCameraBufferInfo(bufW, bufH, sensorOrientation)
+                        filter.setDisplayRotationDegrees(currentDisplayRotationDegrees())
+                    }
+                },
+                onDisconnected = {
+                    Log.w(TAG, "Front camera disconnected during capture")
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@post
+                        handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_disconnected))
+                    }
+                },
+                onError = { error ->
+                    Log.w(TAG, "Front camera error: $error")
+                    mainHandler.post {
+                        if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@post
+                        handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
+                    }
+                }
+            )
+            frontCameraSession = session
+            filter = CameraPipFilterRender(
+                surfaceHandler = session.handler,
+                onSurfaceReady = { surfaceTexture ->
+                    if (generation != sessionGeneration || isStopping || !activeCameraEnabled ||
+                        cameraPipFilter !== filter || frontCameraSession !== session
+                    ) {
+                        return@CameraPipFilterRender
+                    }
+                    session.start(surfaceTexture)
+                },
+                onGlError = {
+                    if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@CameraPipFilterRender
+                    handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
+                }
+            )
+            lastDisplayRotationDeg = currentDisplayRotationDegrees()
+            filter.setDisplayRotationDegrees(lastDisplayRotationDeg)
+            filter.setMirrorHorizontal(activeCameraMirror)
+            updateCameraPipGeometry(filter)
+            filter.setCameraEnabled(true)
+            cameraOpenRequestedElapsedMs = SystemClock.elapsedRealtime()
+            cameraPipFilter = filter
+            stream.getGlInterface().addFilter(filter)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to attach camera PiP filter", e)
+            handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
+        }
+    }
+
+    private fun closeCameraPipeline(waitForClose: Boolean = false) {
+        if (cameraPipFilter != null || frontCameraSession != null) {
+            lastCameraTeardownElapsedMs = SystemClock.elapsedRealtime()
+        }
+        cameraOpenRequestedElapsedMs = 0L
+        val filter = cameraPipFilter
+        cameraPipFilter = null
+        filter?.setCameraEnabled(false)
+
+        val session = frontCameraSession
+        frontCameraSession = null
+        if (session != null) {
+            if (waitForClose) {
+                session.closeAndWait()
+                if (filter != null) {
+                    try {
+                        genericStream?.getGlInterface()?.removeFilter(filter)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error removing camera PiP filter", e)
+                    }
+                }
+            } else {
+                // Close Camera2 HAL before removing the GL filter so SurfaceTexture isn't destroyed under an active session.
+                session.closeAsync {
+                    if (filter != null) {
+                        mainHandler.post {
+                            try {
+                                genericStream?.getGlInterface()?.removeFilter(filter)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Error removing camera PiP filter after close", e)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (waitForClose) {
+                FrontCameraSession.awaitPendingClose()
+            }
+            if (filter != null) {
+                try {
+                    genericStream?.getGlInterface()?.removeFilter(filter)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error removing camera PiP filter", e)
+                }
+            }
+        }
+    }
+
+    private fun handleCameraRuntimeIssue(warning: String) {
+        activeCameraEnabled = false
+        activeCameraWarning = warning
+        closeCameraPipeline(waitForClose = false)
+        refreshCurrentRunningState()
+    }
+
+    private fun refreshCurrentRunningState() {
+        val current = _statusFlow.value
+        if (current.state.isActive) {
+            updateRunningState(current.state, current.message, current.reconnectAttempt)
+        }
+    }
+
+    private fun updateCameraPipGeometry(filter: CameraPipFilterRender) {
+        if (activeFrameWidth <= 0 || activeFrameHeight <= 0) return
+        val rect = CaptureConfig.computeCameraPipRect(
+            frameWidth = activeFrameWidth,
+            frameHeight = activeFrameHeight,
+            size = activeCameraSize,
+            posX = activeCameraPosX,
+            posY = activeCameraPosY
+        )
+        filter.setPipRect(rect)
+    }
+
+    private fun updateCameraDisplayRotation() {
+        val filter = cameraPipFilter ?: return
+        val deg = currentDisplayRotationDegrees()
+        if (deg != lastDisplayRotationDeg) {
+            lastDisplayRotationDeg = deg
+            filter.setDisplayRotationDegrees(deg)
+        }
+    }
+
+    private fun currentDisplayRotationDegrees(): Int {
+        val display = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?: return 0
+        return when (display.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
         }
     }
 
@@ -762,6 +1103,20 @@ class ScreenCaptureService : Service() {
             override fun run() {
                 if (generation != sessionGeneration || isStopping || !isRunning) return
                 syncOverlayOffWarning()
+                val filter = cameraPipFilter
+                if (activeCameraEnabled && filter != null) {
+                    val now = SystemClock.elapsedRealtime()
+                    val stalledAfterFirstFrame = filter.isReceivingFrames() &&
+                        filter.lastFrameElapsedMs > 0L &&
+                        now - filter.lastFrameElapsedMs > 6_000L
+                    val stalledBeforeFirstFrame = !filter.isReceivingFrames() &&
+                        cameraOpenRequestedElapsedMs > 0L &&
+                        now - cameraOpenRequestedElapsedMs > 6_000L
+                    if (stalledAfterFirstFrame || stalledBeforeFirstFrame) {
+                        Log.w(TAG, "Front camera produced no frames for > 6s; falling back to screen-only")
+                        handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
+                    }
+                }
                 mainHandler.postDelayed(this, OVERLAY_CHECK_INTERVAL_MS)
             }
         }, OVERLAY_CHECK_INTERVAL_MS)
@@ -778,10 +1133,10 @@ class ScreenCaptureService : Service() {
     }
 
     private fun effectiveWarningMessage(): String? {
-        return if (isOverlayOffWarningActive) {
-            getString(R.string.capture_warning_overlay_off_active)
-        } else {
-            activeCaptureWarning
+        return when {
+            isOverlayOffWarningActive -> getString(R.string.capture_warning_overlay_off_active)
+            activeCaptureWarning != null -> activeCaptureWarning
+            else -> activeCameraWarning
         }
     }
 
@@ -798,7 +1153,9 @@ class ScreenCaptureService : Service() {
                 mode = activeMode,
                 message = statusText,
                 reconnectAttempt = attempt,
-                warningMessage = warning
+                warningMessage = warning,
+                cameraActive = activeCameraEnabled,
+                cameraWarning = activeCameraWarning
             )
         )
         val notificationText = if (warning != null) "$warning • $statusText" else statusText
@@ -915,11 +1272,16 @@ class ScreenCaptureService : Service() {
             }
             displayListenerRegistered = false
         }
+        closeCameraPipeline(waitForClose = true)
+        activeCameraEnabled = false
+        foregroundIncludesCamera = false
+        activeCameraWarning = null
         fillCropFilter = null
         activeFrameWidth = 0
         activeFrameHeight = 0
         lastCropDisplayWidth = 0
         lastCropDisplayHeight = 0
+        lastDisplayRotationDeg = -1
 
         var savedName: String? = null
         val stream = genericStream
@@ -975,9 +1337,8 @@ class ScreenCaptureService : Service() {
         }
 
         releaseWakeLock()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         if (stopService) {
-            stopSelf()
+            stopSelfIfIdle()
         }
         return savedName
     }
@@ -1055,13 +1416,17 @@ class ScreenCaptureService : Service() {
     private fun startForegroundWithState(
         statusText: String,
         micEnabled: Boolean,
-        micGranted: Boolean
+        micGranted: Boolean,
+        cameraEnabled: Boolean = false,
+        cameraGranted: Boolean = false
     ) {
         val notification = buildNotification(statusText)
         val types = CaptureConfig.computeForegroundServiceTypes(
             sdkInt = Build.VERSION.SDK_INT,
             micEnabled = micEnabled,
-            micPermissionGranted = micGranted
+            micPermissionGranted = micGranted,
+            cameraEnabled = cameraEnabled,
+            cameraPermissionGranted = cameraGranted
         )
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
     }

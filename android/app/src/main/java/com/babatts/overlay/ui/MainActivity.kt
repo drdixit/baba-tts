@@ -42,6 +42,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.doAfterTextChanged
 import com.babatts.overlay.R
 import com.babatts.overlay.capture.BroadcastPrivacy
+import com.babatts.overlay.capture.CameraPipCorner
+import com.babatts.overlay.capture.CameraPipSize
 import com.babatts.overlay.capture.CaptureBitrate
 import com.babatts.overlay.capture.CaptureConfig
 import com.babatts.overlay.capture.CaptureMode
@@ -152,6 +154,11 @@ class MainActivity : AppCompatActivity() {
     private var pendingCaptureStartAfterMic = false
     private var pendingAudioPermFromMicToggle = false
     private var pendingCaptureFlowAfterNotification = false
+    private var cameraPosX = CaptureConfig.DEFAULT_CAMERA_POS_X
+    private var cameraPosY = CaptureConfig.DEFAULT_CAMERA_POS_Y
+    private var lastLiveCameraUpdateMs = 0L
+    private var cameraHasFrontHardware = false
+    private var pendingLiveCameraSeq = -1L
     /** True from Start tap until the capture service reports a state (or the flow is cancelled). */
     private var captureLaunchInFlight = false
     /** [ScreenCaptureService.statusSeq] when the service was started; -1 while permissions are pending. */
@@ -210,6 +217,12 @@ class MainActivity : AppCompatActivity() {
             val status = ScreenCaptureService.statusFlow.value
             if (!ScreenCaptureService.isRunning && !status.state.isActive) {
                 captureOverlayOffWarning = null
+                pendingLiveCameraSeq = -1L
+            } else if (pendingLiveCameraSeq >= 0L &&
+                ScreenCaptureService.statusSeq > pendingLiveCameraSeq &&
+                (status.cameraActive || !status.cameraWarning.isNullOrBlank())
+            ) {
+                pendingLiveCameraSeq = -1L
             }
             updateCaptureStatusUi()
         }
@@ -278,6 +291,36 @@ class MainActivity : AppCompatActivity() {
             ).show()
             updateCaptureStatusUi()
         }
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val hasHardware = ScreenCaptureManager.peekFrontCameraAvailable(this)
+        cameraHasFrontHardware = hasHardware
+        val enabled = granted && hasHardware
+        isUpdatingCaptureUi = true
+        binding.switchCaptureCamera.isChecked = enabled
+        isUpdatingCaptureUi = false
+        ScreenCaptureManager.saveCameraEnabled(this, enabled)
+        syncCameraStageUi(hasHardware)
+        val isActiveCapture = ScreenCaptureService.isRunning || ScreenCaptureService.statusFlow.value.state.isActive
+        if (!granted) {
+            Toast.makeText(
+                this,
+                if (isActiveCapture) R.string.capture_warning_camera_permission
+                else R.string.toast_camera_permission_needed,
+                Toast.LENGTH_LONG
+            ).show()
+        } else if (!hasHardware) {
+            Toast.makeText(
+                this,
+                R.string.capture_warning_no_front_camera,
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        dispatchLiveCameraConfigIfActive()
+        updateCaptureStatusUi()
     }
 
     private val ytAuthResolutionLauncher = registerForActivityResult(
@@ -361,6 +404,9 @@ class MainActivity : AppCompatActivity() {
                 ""
             }
             preparingYoutubeBroadcast = false
+            val cameraAllowed = binding.switchCaptureCamera.isChecked &&
+                ScreenCaptureManager.hasCameraPermission(this) &&
+                ScreenCaptureManager.peekFrontCameraAvailable(this)
             val started = ScreenCaptureManager.startCapture(
                 context = this,
                 resultCode = result.resultCode,
@@ -373,7 +419,12 @@ class MainActivity : AppCompatActivity() {
                 quality = getSelectedCaptureQuality(),
                 bitrate = getSelectedCaptureBitrate(),
                 duckingEnabled = binding.switchCaptureDucking.isChecked,
-                youtubeBroadcastId = youtubeBroadcastId
+                youtubeBroadcastId = youtubeBroadcastId,
+                cameraEnabled = cameraAllowed,
+                cameraSize = getSelectedCameraSize(),
+                cameraPosX = cameraPosX,
+                cameraPosY = cameraPosY,
+                cameraMirror = binding.switchCameraMirror.isChecked
             )
             if (!started) discardPreparedBroadcast(youtubeBroadcastId)
             // Stay "in flight" until the service broadcasts its first status.
@@ -570,6 +621,18 @@ class MainActivity : AppCompatActivity() {
             if (capturePrepErrorMessage == getString(R.string.capture_error_audio_permission)) {
                 capturePrepErrorMessage = null
             }
+        }
+        val captureIdle = !ScreenCaptureService.isRunning &&
+            !ScreenCaptureService.statusFlow.value.state.isActive &&
+            !captureLaunchInFlight
+        if (captureIdle &&
+            binding.switchCaptureCamera.isChecked &&
+            !ScreenCaptureManager.hasCameraPermission(this)
+        ) {
+            isUpdatingCaptureUi = true
+            binding.switchCaptureCamera.isChecked = false
+            isUpdatingCaptureUi = false
+            ScreenCaptureManager.saveCameraEnabled(this, false)
         }
         if (FloatingOverlayService.isRunning) {
             captureOverlayOffWarning = null
@@ -1933,6 +1996,28 @@ class MainActivity : AppCompatActivity() {
         val savedStreamTtsVolume = ScreenCaptureManager.loadStreamTtsVolume(this)
         val savedBroadcastTitle = ScreenCaptureManager.loadBroadcastTitle(this)
         val savedPrivacy = ScreenCaptureManager.loadBroadcastPrivacy(this)
+        cameraHasFrontHardware = ScreenCaptureManager.peekFrontCameraAvailable(this)
+        val savedCameraEnabled = ScreenCaptureManager.loadCameraEnabled(this) &&
+            cameraHasFrontHardware &&
+            ScreenCaptureManager.hasCameraPermission(this)
+        lookupExecutor.execute {
+            val verifiedFrontCam = ScreenCaptureManager.refreshFrontCameraCache(applicationContext)
+            runOnUiThread {
+                if (!isDestroyed && verifiedFrontCam != cameraHasFrontHardware) {
+                    cameraHasFrontHardware = verifiedFrontCam
+                    if (!verifiedFrontCam && binding.switchCaptureCamera.isChecked) {
+                        isUpdatingCaptureUi = true
+                        binding.switchCaptureCamera.isChecked = false
+                        isUpdatingCaptureUi = false
+                    }
+                    updateCaptureStatusUi()
+                }
+            }
+        }
+        val savedCameraSize = ScreenCaptureManager.loadCameraSize(this)
+        cameraPosX = ScreenCaptureManager.loadCameraPosX(this)
+        cameraPosY = ScreenCaptureManager.loadCameraPosY(this)
+        val savedCameraMirror = ScreenCaptureManager.loadCameraMirror(this)
 
         TtsStreamAudioBus.setStreamVolumePercent(savedStreamTtsVolume)
 
@@ -1983,6 +2068,14 @@ class MainActivity : AppCompatActivity() {
         binding.sliderStreamTtsVolume.value = savedStreamTtsVolume.toFloat()
         binding.textStreamTtsVolumeValue.text =
             getString(R.string.capture_stream_tts_volume_value, savedStreamTtsVolume)
+        binding.switchCaptureCamera.isChecked = savedCameraEnabled
+        val cameraSizeBtnId = when (savedCameraSize) {
+            CameraPipSize.SMALL -> R.id.btn_camera_size_small
+            CameraPipSize.LARGE -> R.id.btn_camera_size_large
+            CameraPipSize.MEDIUM -> R.id.btn_camera_size_medium
+        }
+        binding.toggleCameraSize.check(cameraSizeBtnId)
+        binding.switchCameraMirror.isChecked = savedCameraMirror
         isUpdatingCaptureUi = false
 
         if (!supported) {
@@ -2023,8 +2116,10 @@ class MainActivity : AppCompatActivity() {
             binding.switchCaptureMic.isEnabled = false
             binding.switchCaptureDucking.isEnabled = false
             binding.sliderStreamTtsVolume.isEnabled = false
+            binding.switchCaptureCamera.isEnabled = false
             binding.btnToggleCapture.isEnabled = false
         }
+        syncCameraStageUi()
         updateCaptureBitrateUi()
         updateCaptureAdvancedSummary()
         updateCaptureYouTubeUi()
@@ -2071,6 +2166,7 @@ class MainActivity : AppCompatActivity() {
         binding.toggleCaptureOrientation.addOnButtonCheckedListener { _, _, isChecked ->
             if (!isChecked || isUpdatingCaptureUi) return@addOnButtonCheckedListener
             ScreenCaptureManager.saveOrientation(this, getSelectedCaptureOrientation())
+            syncCameraStageUi()
             updateCaptureAdvancedSummary()
             updateCaptureStatusUi()
         }
@@ -2162,6 +2258,57 @@ class MainActivity : AppCompatActivity() {
                 ScreenCaptureManager.saveStreamTtsVolume(this@MainActivity, percent)
             }
         })
+
+        binding.switchCaptureCamera.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
+            if (isChecked && !cameraHasFrontHardware) {
+                isUpdatingCaptureUi = true
+                binding.switchCaptureCamera.isChecked = false
+                isUpdatingCaptureUi = false
+                Toast.makeText(this, R.string.capture_warning_no_front_camera, Toast.LENGTH_LONG).show()
+                syncCameraStageUi()
+                return@setOnCheckedChangeListener
+            }
+            if (isChecked && !ScreenCaptureManager.hasCameraPermission(this)) {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                return@setOnCheckedChangeListener
+            }
+            ScreenCaptureManager.saveCameraEnabled(this, isChecked)
+            syncCameraStageUi()
+            dispatchLiveCameraConfigIfActive()
+        }
+
+        binding.viewCameraStage.onPositionChanged = { posX, posY, isFinal ->
+            cameraPosX = posX
+            cameraPosY = posY
+            syncCameraPositionLabelsAndPresets()
+            if (isFinal) {
+                ScreenCaptureManager.saveCameraPosition(this, posX, posY)
+            }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (isFinal || now - lastLiveCameraUpdateMs >= 40L) {
+                lastLiveCameraUpdateMs = now
+                dispatchLiveCameraConfigIfActive()
+            }
+        }
+
+        binding.btnCameraCornerTl.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.TOP_LEFT) }
+        binding.btnCameraCornerTr.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.TOP_RIGHT) }
+        binding.btnCameraCornerBl.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.BOTTOM_LEFT) }
+        binding.btnCameraCornerBr.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.BOTTOM_RIGHT) }
+
+        binding.toggleCameraSize.addOnButtonCheckedListener { _, _, isChecked ->
+            if (!isChecked || isUpdatingCaptureUi) return@addOnButtonCheckedListener
+            ScreenCaptureManager.saveCameraSize(this, getSelectedCameraSize())
+            syncCameraStageUi()
+            dispatchLiveCameraConfigIfActive()
+        }
+
+        binding.switchCameraMirror.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
+            ScreenCaptureManager.saveCameraMirror(this, isChecked)
+            dispatchLiveCameraConfigIfActive()
+        }
 
         binding.btnCaptureOpenSettings.setOnClickListener {
             val intent = Intent(
@@ -2294,6 +2441,87 @@ class MainActivity : AppCompatActivity() {
             R.id.btn_privacy_private -> BroadcastPrivacy.PRIVATE
             else -> BroadcastPrivacy.PUBLIC
         }
+    }
+
+    private fun getSelectedCameraSize(): CameraPipSize {
+        return when (binding.toggleCameraSize.checkedButtonId) {
+            R.id.btn_camera_size_small -> CameraPipSize.SMALL
+            R.id.btn_camera_size_large -> CameraPipSize.LARGE
+            else -> CameraPipSize.MEDIUM
+        }
+    }
+
+    private fun applyCameraCornerPreset(corner: CameraPipCorner) {
+        if (isUpdatingCaptureUi) return
+        cameraPosX = corner.posX
+        cameraPosY = corner.posY
+        ScreenCaptureManager.saveCameraPosition(this, cameraPosX, cameraPosY)
+        syncCameraStageUi()
+        dispatchLiveCameraConfigIfActive()
+    }
+
+    private fun syncCameraStageUi(hasFrontHardwareOverride: Boolean? = null) {
+        val supported = ScreenCaptureManager.isSupportedApi()
+        cameraHasFrontHardware = hasFrontHardwareOverride ?: ScreenCaptureManager.peekFrontCameraAvailable(this)
+        val cameraEnabled = binding.switchCaptureCamera.isChecked && cameraHasFrontHardware && supported
+        binding.cameraConfigContainer.visibility = if (cameraEnabled) View.VISIBLE else View.GONE
+        binding.textCaptureCameraHelper.text = getString(
+            if (cameraHasFrontHardware) R.string.helper_capture_camera_off
+            else R.string.helper_capture_camera_unavailable
+        )
+
+        val size = getSelectedCameraSize()
+        val orientation = getSelectedCaptureOrientation()
+        binding.viewCameraStage.orientation = orientation
+        binding.viewCameraStage.pipSize = size
+        binding.viewCameraStage.setNormalizedPosition(cameraPosX, cameraPosY)
+        syncCameraPositionLabelsAndPresets()
+    }
+
+    private fun syncCameraPositionLabelsAndPresets() {
+        val size = getSelectedCameraSize()
+        val corner = CaptureConfig.cornerForPosition(cameraPosX, cameraPosY)
+        isUpdatingCaptureUi = true
+        val targetBtnId = when (corner) {
+            CameraPipCorner.TOP_LEFT -> R.id.btn_camera_corner_tl
+            CameraPipCorner.TOP_RIGHT -> R.id.btn_camera_corner_tr
+            CameraPipCorner.BOTTOM_LEFT -> R.id.btn_camera_corner_bl
+            CameraPipCorner.BOTTOM_RIGHT -> R.id.btn_camera_corner_br
+            CameraPipCorner.CUSTOM -> View.NO_ID
+        }
+        if (targetBtnId == View.NO_ID) {
+            binding.toggleCameraCorner.clearChecked()
+        } else if (binding.toggleCameraCorner.checkedButtonId != targetBtnId) {
+            binding.toggleCameraCorner.check(targetBtnId)
+        }
+        isUpdatingCaptureUi = false
+
+        val posLabel = if (corner == CameraPipCorner.CUSTOM) {
+            "Custom (${(cameraPosX * 100).roundToInt()}%, ${(cameraPosY * 100).roundToInt()}%)"
+        } else {
+            corner.shortName
+        }
+        binding.textCameraPositionValue.text = "$posLabel · ${size.shortName}"
+    }
+
+    private fun dispatchLiveCameraConfigIfActive() {
+        val status = ScreenCaptureService.statusFlow.value
+        if (!ScreenCaptureService.isRunning && !status.state.isActive) {
+            pendingLiveCameraSeq = -1L
+            return
+        }
+        val allowed = binding.switchCaptureCamera.isChecked &&
+            ScreenCaptureManager.hasCameraPermission(this) &&
+            cameraHasFrontHardware
+        pendingLiveCameraSeq = if (allowed && !status.cameraActive) ScreenCaptureService.statusSeq else -1L
+        ScreenCaptureManager.updateCameraConfig(
+            context = this,
+            enabled = allowed,
+            size = getSelectedCameraSize(),
+            posX = cameraPosX,
+            posY = cameraPosY,
+            mirror = binding.switchCameraMirror.isChecked
+        )
     }
 
     private fun launchCaptureProjectionPrompt() {
@@ -2753,7 +2981,7 @@ class MainActivity : AppCompatActivity() {
 
         val overlayOffActive = active && !FloatingOverlayService.isRunning
         val overlayOffActiveMsg = getString(R.string.capture_warning_overlay_off_active)
-        val warningText = when {
+        val primaryWarning = when {
             overlayOffActive -> overlayOffActiveMsg
             !status.warningMessage.isNullOrBlank() -> {
                 if (FloatingOverlayService.isRunning && status.warningMessage == overlayOffActiveMsg) {
@@ -2765,7 +2993,9 @@ class MainActivity : AppCompatActivity() {
             captureLaunchInFlight && !FloatingOverlayService.isRunning -> captureOverlayOffWarning
             else -> null
         }
-        if (!warningText.isNullOrBlank()) {
+        val camWarn = status.cameraWarning?.takeIf { it.isNotBlank() && it != primaryWarning }
+        val warningText = listOfNotNull(primaryWarning, camWarn).joinToString("\n")
+        if (warningText.isNotBlank()) {
             binding.textCaptureWarning.text = warningText
             binding.textCaptureWarning.visibility = View.VISIBLE
         } else {
@@ -2836,8 +3066,37 @@ class MainActivity : AppCompatActivity() {
         binding.editCaptureStreamKey.isEnabled = enableInputs
         binding.switchCaptureMic.isEnabled = enableInputs
         binding.switchCaptureDucking.isEnabled = enableInputs
-        // Stream TTS Volume stays adjustable live while streaming or recording.
+        // Stream TTS Volume & Facecam PiP controls stay adjustable live while streaming or recording.
         binding.sliderStreamTtsVolume.isEnabled = ScreenCaptureManager.isSupportedApi()
+        cameraHasFrontHardware = ScreenCaptureManager.peekFrontCameraAvailable(this)
+        val cameraUiEnabled = ScreenCaptureManager.isSupportedApi() &&
+            cameraHasFrontHardware &&
+            !captureLaunchInFlight
+        val awaitingLiveRestart = pendingLiveCameraSeq >= 0L &&
+            ScreenCaptureService.statusSeq <= pendingLiveCameraSeq
+        if (active &&
+            !awaitingLiveRestart &&
+            binding.switchCaptureCamera.isChecked &&
+            !status.cameraActive &&
+            !status.cameraWarning.isNullOrBlank()
+        ) {
+            isUpdatingCaptureUi = true
+            binding.switchCaptureCamera.isChecked = false
+            isUpdatingCaptureUi = false
+        }
+        binding.switchCaptureCamera.isEnabled = cameraUiEnabled
+        binding.viewCameraStage.isEnabled = cameraUiEnabled
+        binding.toggleCameraCorner.isEnabled = cameraUiEnabled
+        binding.btnCameraCornerTl.isEnabled = cameraUiEnabled
+        binding.btnCameraCornerTr.isEnabled = cameraUiEnabled
+        binding.btnCameraCornerBl.isEnabled = cameraUiEnabled
+        binding.btnCameraCornerBr.isEnabled = cameraUiEnabled
+        binding.toggleCameraSize.isEnabled = cameraUiEnabled
+        binding.btnCameraSizeSmall.isEnabled = cameraUiEnabled
+        binding.btnCameraSizeMedium.isEnabled = cameraUiEnabled
+        binding.btnCameraSizeLarge.isEnabled = cameraUiEnabled
+        binding.switchCameraMirror.isEnabled = cameraUiEnabled
+        syncCameraStageUi(cameraHasFrontHardware)
         // While a start request is in flight, block a second tap (button stays Start/Stop otherwise).
         binding.btnToggleCapture.isEnabled = !captureLaunchInFlight && !ytAuthInFlight
     }

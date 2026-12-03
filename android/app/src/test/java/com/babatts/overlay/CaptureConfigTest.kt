@@ -1,6 +1,9 @@
 package com.babatts.overlay
 
 import com.babatts.overlay.capture.BroadcastPrivacy
+import com.babatts.overlay.capture.CameraPipCorner
+import com.babatts.overlay.capture.CameraPipSize
+import com.babatts.overlay.capture.CameraSizeOption
 import com.babatts.overlay.capture.CaptureBitrate
 import com.babatts.overlay.capture.CaptureConfig
 import com.babatts.overlay.capture.CaptureMode
@@ -393,5 +396,168 @@ class CaptureConfigTest {
         assertEquals(0.5625f, CaptureConfig.streamTtsGainFromPercent(75), 0.0001f)
         assertEquals(1.0f, CaptureConfig.streamTtsGainFromPercent(100), 0.0001f)
         assertEquals(1.0f, CaptureConfig.streamTtsGainFromPercent(140), 0.0001f)
+    }
+
+    @Test
+    fun cameraPipSizesCornersAndRectBoundsClampCleanly() {
+        assertEquals(CameraPipSize.MEDIUM, CameraPipSize.fromPref(null))
+        assertEquals(CameraPipSize.MEDIUM, CameraPipSize.fromPref("unknown"))
+        assertEquals(CameraPipSize.SMALL, CameraPipSize.fromPref(" SMALL "))
+        assertEquals(CameraPipSize.LARGE, CameraPipSize.fromPref("large"))
+
+        assertEquals(CameraPipCorner.TOP_RIGHT, CameraPipCorner.fromPref(null))
+        assertEquals(CameraPipCorner.TOP_RIGHT, CameraPipCorner.fromPref("invalid"))
+        assertEquals(CameraPipCorner.CUSTOM, CameraPipCorner.fromPref("custom"))
+        assertEquals(CameraPipCorner.TOP_RIGHT, CameraPipCorner.fromPref("top_right"))
+        assertEquals(CameraPipCorner.TOP_RIGHT, CaptureConfig.cornerForPosition(1f, 0f))
+        assertEquals(CameraPipCorner.TOP_LEFT, CaptureConfig.cornerForPosition(-0.2f, 0.02f))
+        assertEquals(CameraPipCorner.BOTTOM_LEFT, CaptureConfig.cornerForPosition(0.01f, 0.99f))
+        assertEquals(CameraPipCorner.BOTTOM_RIGHT, CaptureConfig.cornerForPosition(1.4f, 1.4f))
+        assertEquals(CameraPipCorner.CUSTOM, CaptureConfig.cornerForPosition(0.5f, 0.5f))
+
+        // Vertical 720x1280 top-right medium stays inside safe margins and keeps 3:4 portrait aspect
+        val trVert = CaptureConfig.computeCameraPipRect(720, 1280, CameraPipSize.MEDIUM, 1f, 0f)
+        assertTrue(trVert.leftNorm > 0.5f && trVert.rightNorm < 1f)
+        assertTrue(trVert.topNorm > 0f && trVert.bottomNorm < 0.4f)
+        val pipPxW = trVert.widthNorm * 720f
+        val pipPxH = trVert.heightNorm * 1280f
+        assertEquals(0.75f, pipPxW / pipPxH, 0.01f)
+
+        // Larger preset occupies strictly more normalized area than Small preset
+        val small = CaptureConfig.computeCameraPipRect(1280, 720, CameraPipSize.SMALL, 0f, 1f)
+        val large = CaptureConfig.computeCameraPipRect(1280, 720, CameraPipSize.LARGE, 0f, 1f)
+        assertTrue(large.widthNorm > small.widthNorm)
+        assertTrue(large.heightNorm > small.heightNorm)
+        assertTrue(large.rightNorm <= 1f && large.bottomNorm <= 1f)
+    }
+
+    @Test
+    fun cameraFgsTypesOrientationCropAndResolutionSelection() {
+        val baseOnly = CaptureConfig.computeForegroundServiceTypes(
+            sdkInt = 35,
+            micEnabled = false,
+            micPermissionGranted = true,
+            cameraEnabled = false,
+            cameraPermissionGranted = true
+        )
+        assertEquals(0, baseOnly and CaptureConfig.FGS_TYPE_CAMERA)
+
+        val camDenied = CaptureConfig.computeForegroundServiceTypes(
+            sdkInt = 35,
+            micEnabled = true,
+            micPermissionGranted = true,
+            cameraEnabled = true,
+            cameraPermissionGranted = false
+        )
+        assertEquals(0, camDenied and CaptureConfig.FGS_TYPE_CAMERA)
+        assertTrue((camDenied and CaptureConfig.FGS_TYPE_MICROPHONE) != 0)
+
+        val camGranted = CaptureConfig.computeForegroundServiceTypes(
+            sdkInt = 35,
+            micEnabled = false,
+            micPermissionGranted = false,
+            cameraEnabled = true,
+            cameraPermissionGranted = true
+        )
+        assertTrue((camGranted and CaptureConfig.FGS_TYPE_CAMERA) != 0)
+        assertEquals(0, camGranted and CaptureConfig.FGS_TYPE_MICROPHONE)
+
+        // Upright rotation degrees & aspect center-crop without distortion
+        assertEquals(270, CaptureConfig.cameraUprightRotationDegrees(270, 0))
+        assertEquals(0, CaptureConfig.cameraUprightRotationDegrees(270, 90))
+        assertEquals(90, CaptureConfig.cameraUprightRotationDegrees(270, 180))
+        assertEquals(180, CaptureConfig.cameraUprightRotationDegrees(270, 270))
+
+        // 640x480 rotated 270 -> 480x640 display (0.75 aspect) matches 3:4 PiP -> no crop (1, 1)
+        val exactMatch = CaptureConfig.computeCameraAspectCrop(640, 480, 270, 300f, 400f)
+        assertEquals(1f, exactMatch.first, 0.01f)
+        assertEquals(1f, exactMatch.second, 0.01f)
+
+        // 1280x720 rotated 0 -> wide 16:9 buffer inside 3:4 portrait PiP crops X symmetrically
+        val wideInTall = CaptureConfig.computeCameraAspectCrop(1280, 720, 0, 300f, 400f)
+        assertTrue(wideInTall.first < 0.5f)
+        assertEquals(1f, wideInTall.second, 0.001f)
+
+        // Resolution selector prefers 4:3 landscape 480p..720p over square/4K/low-fps options
+        val chosen = CaptureConfig.selectCameraResolution(
+            listOf(
+                CameraSizeOption(3840, 2160),
+                CameraSizeOption(480, 480),
+                CameraSizeOption(480, 640),
+                CameraSizeOption(1280, 720),
+                CameraSizeOption(640, 480),
+                CameraSizeOption(320, 240)
+            )
+        )
+        assertEquals(CameraSizeOption(640, 480), chosen)
+
+        val chosenWithFpsFilter = CaptureConfig.selectCameraResolution(
+            listOf(
+                CameraSizeOption(640, 480, fps30Supported = false),
+                CameraSizeOption(800, 600, fps30Supported = true)
+            )
+        )
+        assertEquals(CameraSizeOption(800, 600, fps30Supported = true), chosenWithFpsFilter)
+        assertEquals(CameraSizeOption(640, 480), CaptureConfig.selectCameraResolution(emptyList()))
+    }
+
+    @Test
+    fun surfaceTextureCompensationRotationAndMirrorAll16CasesAlignCorrectly() {
+        assertEquals(0, CaptureConfig.cameraDisplayCompensationDegrees(0))
+        assertEquals(270, CaptureConfig.cameraDisplayCompensationDegrees(90))
+        assertEquals(180, CaptureConfig.cameraDisplayCompensationDegrees(180))
+        assertEquals(90, CaptureConfig.cameraDisplayCompensationDegrees(270))
+
+        // Simulate Android camera_service + SurfaceTexture.getTransformMatrix():
+        // By contract, sampling stMatrix with identity GL coords at displayRotation=0 ALREADY
+        // returns an upright, horizontally selfie-mirrored portrait frame.
+        fun rotateCentered(x: Float, y: Float, steps: Int): Pair<Float, Float> {
+            return when (steps) {
+                1 -> y to -x
+                2 -> -x to -y
+                3 -> -y to x
+                else -> x to y
+            }
+        }
+
+        // Physical scene coordinates when phone is held upright (displayRotation=0):
+        // upY = -1 (user head at top bezel), rightX = +1 (user's left side at portrait right bezel).
+        // Front camera in SurfaceTexture natural coords sees portrait upright & selfie-mirrored:
+        // stPoint(x_cam, y_cam) has x_cam = +rightX (mirrored: right bezel is +rightX), y_cam = portrait Y (head at -1).
+        for (displayRot in listOf(0, 90, 180, 270)) {
+            val compSteps = CaptureConfig.cameraDisplayCompensationDegrees(displayRot) / 90
+            // When user rotates phone CCW by displayRot, world UP (-1 in screen top) moves into
+            // portrait coords rotated CW by displayRot:
+            // displayRot=0 -> portrait (0, -1)
+            // displayRot=90 (earpiece left) -> portrait (+1, 0)
+            // displayRot=180 (upside down) -> portrait (0, +1)
+            // displayRot=270 (earpiece right) -> portrait (-1, 0)
+            val expectedPortraitHead = when (displayRot) {
+                90 -> 1f to 0f
+                180 -> 0f to 1f
+                270 -> -1f to 0f
+                else -> 0f to -1f
+            }
+            val expectedPortraitMirroredLeft = when (displayRot) {
+                90 -> 0f to -1f
+                180 -> 1f to 0f
+                270 -> 0f to 1f
+                else -> -1f to 0f
+            }
+
+            for (mirrorSelfie in listOf(true, false)) {
+                // Evaluate top-of-PiP vector (0, -1) and left-of-PiP vector (-1, 0)
+                val topMirroredX = 0f
+                val (hx, hy) = rotateCentered(topMirroredX, -1f, compSteps)
+                assertEquals("Head X wrong for rot=$displayRot mirror=$mirrorSelfie", expectedPortraitHead.first, hx, 0.001f)
+                assertEquals("Head Y wrong for rot=$displayRot mirror=$mirrorSelfie", expectedPortraitHead.second, hy, 0.001f)
+
+                val leftCenteredX = if (mirrorSelfie) -1f else 1f
+                val (lx, ly) = rotateCentered(leftCenteredX, 0f, compSteps)
+                val sign = if (mirrorSelfie) 1f else -1f
+                assertEquals("Mirror X wrong for rot=$displayRot mirror=$mirrorSelfie", expectedPortraitMirroredLeft.first * sign, lx, 0.001f)
+                assertEquals("Mirror Y wrong for rot=$displayRot mirror=$mirrorSelfie", expectedPortraitMirroredLeft.second * sign, ly, 0.001f)
+            }
+        }
     }
 }

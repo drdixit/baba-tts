@@ -179,6 +179,37 @@
     <string name="capture_warning_overlay_off">TTS overlay is off, so the stream won\'t have TTS. Start the overlay first.</string>
     <string name="capture_warning_overlay_off_active">TTS overlay is off, so the stream won\'t have TTS.</string>
     <string name="capture_warning_unverified_tts">Can\'t verify TTS in the stream on this device.</string>
+    <string name="capture_warning_camera_permission">Camera permission not granted — streaming screen only.</string>
+    <string name="capture_warning_no_front_camera">No front camera available — streaming screen only.</string>
+    <string name="capture_warning_camera_disconnected">Front camera disconnected — streaming screen only.</string>
+    <string name="capture_warning_camera_error">Front camera unavailable — streaming screen only.</string>
+    <string name="capture_warning_camera_fgs_blocked">Return to Baba TTS to enable Facecam mid-stream.</string>
+    <string name="toast_camera_permission_needed">Camera permission is needed to show your front camera overlay.</string>
+
+    <!-- Facecam PiP controls -->
+    <string name="label_capture_camera_section">FACECAM (FRONT CAMERA)</string>
+    <string name="label_capture_camera">Front Camera PiP</string>
+    <string name="cd_capture_camera">Toggle front camera picture-in-picture overlay on recording and stream</string>
+    <string name="helper_capture_camera_off">Small rounded camera corner over your stream. Adjustable live.</string>
+    <string name="helper_capture_camera_unavailable">No front camera detected on this device.</string>
+    <string name="label_camera_position">Position</string>
+    <string name="helper_camera_position_drag">Drag the cyan box or tap a corner preset. Updates live mid-stream.</string>
+    <string name="camera_corner_tl">TL</string>
+    <string name="camera_corner_tr">TR</string>
+    <string name="camera_corner_bl">BL</string>
+    <string name="camera_corner_br">BR</string>
+    <string name="cd_camera_corner_tl">Top left corner</string>
+    <string name="cd_camera_corner_tr">Top right corner</string>
+    <string name="cd_camera_corner_bl">Bottom left corner</string>
+    <string name="cd_camera_corner_br">Bottom right corner</string>
+    <string name="label_camera_size">Size</string>
+    <string name="camera_size_small">Small</string>
+    <string name="camera_size_medium">Medium</string>
+    <string name="camera_size_large">Large</string>
+    <string name="label_camera_mirror">Mirror Selfie View</string>
+    <string name="helper_camera_mirror">Flip front camera horizontally like a mirror.</string>
+    <string name="cd_camera_mirror">Toggle horizontal mirroring for front camera PiP</string>
+    <string name="cd_camera_stage">Interactive stream preview for positioning front camera picture-in-picture</string>
 
     <!-- Accessibility descriptions -->
     <string name="cd_header_overlay_pill">Floating overlay status: %1$s. Tap to open Go Live tab</string>

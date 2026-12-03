@@ -1337,6 +1337,280 @@
                                 android:textColor="@color/baba_text_muted"
                                 android:textSize="11sp" />
                         </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@color/baba_divider" />
+
+                        <!-- Category 3: Facecam (Always Live-Adjustable) -->
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="6dp"
+                            android:letterSpacing="0.08"
+                            android:text="@string/label_capture_camera_section"
+                            android:textColor="@color/baba_text_muted"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/card_capture_camera"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            app:cardBackgroundColor="@color/baba_surface_subtle"
+                            app:cardCornerRadius="12dp"
+                            app:cardElevation="0dp"
+                            app:strokeColor="@color/baba_card_border"
+                            app:strokeWidth="1dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="10dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <LinearLayout
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginEnd="10dp"
+                                        android:layout_weight="1"
+                                        android:orientation="vertical">
+
+                                        <TextView
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:text="@string/label_capture_camera"
+                                            android:textColor="@color/baba_text_primary"
+                                            android:textSize="13sp"
+                                            android:textStyle="bold" />
+
+                                        <TextView
+                                            android:id="@+id/text_capture_camera_helper"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginTop="1dp"
+                                            android:text="@string/helper_capture_camera_off"
+                                            android:textColor="@color/baba_text_secondary"
+                                            android:textSize="11sp" />
+                                    </LinearLayout>
+
+                                    <com.google.android.material.materialswitch.MaterialSwitch
+                                        android:id="@+id/switch_capture_camera"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:checked="false"
+                                        android:contentDescription="@string/cd_capture_camera"
+                                        android:minHeight="48dp"
+                                        android:saveEnabled="false" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/camera_config_container"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:orientation="vertical"
+                                    android:visibility="gone"
+                                    tools:visibility="visible">
+
+                                    <View
+                                        android:layout_width="match_parent"
+                                        android:layout_height="1dp"
+                                        android:layout_marginTop="6dp"
+                                        android:layout_marginBottom="10dp"
+                                        android:background="@color/baba_divider" />
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:gravity="center_vertical"
+                                        android:orientation="horizontal">
+
+                                        <TextView
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:text="@string/label_camera_position"
+                                            android:textColor="@color/baba_text_secondary"
+                                            android:textSize="12sp"
+                                            android:textStyle="bold" />
+
+                                        <TextView
+                                            android:id="@+id/text_camera_position_value"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:fontFamily="@font/font_jetbrains_mono"
+                                            android:fontFeatureSettings="tnum"
+                                            android:textColor="@color/baba_primary"
+                                            android:textSize="11sp"
+                                            android:textStyle="bold"
+                                            tools:text="Top Right · Medium" />
+                                    </LinearLayout>
+
+                                    <com.babatts.overlay.ui.CameraPositionStageView
+                                        android:id="@+id/view_camera_stage"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:contentDescription="@string/cd_camera_stage" />
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="4dp"
+                                        android:text="@string/helper_camera_position_drag"
+                                        android:textColor="@color/baba_text_muted"
+                                        android:textSize="11sp" />
+
+                                    <com.google.android.material.button.MaterialButtonToggleGroup
+                                        android:id="@+id/toggle_camera_corner"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:saveEnabled="false"
+                                        app:selectionRequired="false"
+                                        app:singleSelection="true">
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_corner_tl"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:contentDescription="@string/cd_camera_corner_tl"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_corner_tl" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_corner_tr"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:contentDescription="@string/cd_camera_corner_tr"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_corner_tr" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_corner_bl"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:contentDescription="@string/cd_camera_corner_bl"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_corner_bl" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_corner_br"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:contentDescription="@string/cd_camera_corner_br"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_corner_br" />
+                                    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="10dp"
+                                        android:text="@string/label_camera_size"
+                                        android:textColor="@color/baba_text_secondary"
+                                        android:textSize="12sp"
+                                        android:textStyle="bold" />
+
+                                    <com.google.android.material.button.MaterialButtonToggleGroup
+                                        android:id="@+id/toggle_camera_size"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:saveEnabled="false"
+                                        app:checkedButton="@id/btn_camera_size_medium"
+                                        app:selectionRequired="true"
+                                        app:singleSelection="true">
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_size_small"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_size_small" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_size_medium"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_size_medium" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_camera_size_large"
+                                            style="@style/Widget.BabaTTS.SegmentedButton"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:saveEnabled="false"
+                                            android:text="@string/camera_size_large" />
+                                    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:gravity="center_vertical"
+                                        android:orientation="horizontal">
+
+                                        <LinearLayout
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginEnd="10dp"
+                                            android:layout_weight="1"
+                                            android:orientation="vertical">
+
+                                            <TextView
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/label_camera_mirror"
+                                                android:textColor="@color/baba_text_primary"
+                                                android:textSize="13sp"
+                                                android:textStyle="bold" />
+
+                                            <TextView
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:layout_marginTop="1dp"
+                                                android:text="@string/helper_camera_mirror"
+                                                android:textColor="@color/baba_text_secondary"
+                                                android:textSize="11sp" />
+                                        </LinearLayout>
+
+                                        <com.google.android.material.materialswitch.MaterialSwitch
+                                            android:id="@+id/switch_camera_mirror"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:checked="true"
+                                            android:contentDescription="@string/cd_camera_mirror"
+                                            android:minHeight="48dp"
+                                            android:saveEnabled="false" />
+                                    </LinearLayout>
+                                </LinearLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

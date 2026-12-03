@@ -39,6 +39,8 @@ android/
 │   │   ├── java/com/babatts/overlay/
 │   │   │   ├── capture/                 # Screen recording + YouTube Live (RootEncoder)
 │   │   │   │   ├── ScreenCaptureService.kt  # Foreground capture service, encoder, reconnect
+│   │   │   │   ├── CameraPipFilterRender.kt # In-place scissored GL front-camera PiP filter
+│   │   │   │   ├── FrontCameraSession.kt    # Lightweight Camera2 front-camera session manager
 │   │   │   │   ├── DuckingAudioSource.kt    # Game/TTS/mic capture, ducking, TTS check
 │   │   │   │   ├── TtsCaptureMonitor.kt     # Warns when viewers can't hear TTS
 │   │   │   │   ├── StreamKeyStore.kt        # Keystore-encrypted stream key
@@ -48,7 +50,9 @@ android/
 │   │   │   ├── tts/BabaSpeechEngine.kt  # Speech queue: Azure + system TTS, word timing
 │   │   │   ├── tts/AzureTtsClient.kt    # Azure WebSocket/REST synthesis with backoff
 │   │   │   ├── youtube/                 # Live chat poller and message parser
-│   │   │   └── ui/MainActivity.kt       # Demo & interactive touch testing harness
+│   │   │   └── ui/
+│   │   │       ├── MainActivity.kt          # Controller dashboard
+│   │   │       └── CameraPositionStageView.kt # Interactive 9:16 / 16:9 PiP drag stage
 │   │   └── res/
 │   │       ├── layout/overlay_bubble.xml # Floating HUD layout (Bubble + Username + Message + Actions)
 │   │       ├── layout/activity_main.xml  # Interactive controller dashboard
@@ -100,6 +104,7 @@ The **Record & Go Live** card captures the Android display alongside internal au
 - **Quality:** **720p** (3 Mbps default, 30 fps) or **1080p** (5 Mbps default, 30 fps). If the phone's encoder can't do 1080p, the app steps down to 720p and says so.
 - **Video Bitrate:** **Auto** (starts at 3 Mbps for 720p / 5 Mbps for 1080p and adapts to network congestion while streaming) or fixed presets (**2M**, **3M**, **5M**, **8M**). Note that in *Both* mode, *Auto* congestion scaling also applies to the local MP4 file.
 - **Frame:** *Fit* adds black bars; *Fill* crops the edges to fill the frame.
+- **Facecam (Front Camera PiP):** toggles a rounded small front-camera corner over the recorded/streamed frame (composited inside the OpenGL encode pipeline so your phone screen stays unobstructed and Fill-mode cropping never cuts off corner cameras). Supports **TL / TR / BL / BR** presets, free dragging anywhere inside the stage preview, **Small / Medium / Large** sizes, and **Mirror Selfie View** — all adjustable **live during an active stream**. If camera permission is denied or no front camera exists, the stream continues screen-only with a non-fatal warning.
 - **Auto-Duck Game Audio:** lowers game audio to 30% under TTS and comes back after.
 - **Viewers always hear TTS:** the app checks the captured audio live. If TTS isn't reaching the recording or stream (a voice app blocking capture, a phone that can't separate the audio), it stops ducking and shows a warning on the card and in the notification. Only your own overlay Mute silences TTS on purpose.
 - **Privacy** for broadcasts created by sign-in defaults to **Public**; change it on the card.
