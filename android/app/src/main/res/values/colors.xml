@@ -54,4 +54,15 @@
     <color name="baba_text_muted">#52637A</color>
     <color name="baba_dialog">#FFFFFF</color>
     <color name="baba_control_bg">#FFFFFF</color>
+    <!-- Outline of the main cyan button and slider thumbs: crisp ink on light, none on dark. -->
+    <color name="baba_cta_stroke">#0369A1</color>
+    <!-- Main button fill; the brand cyan in light, the softer accent cyan in dark. -->
+    <color name="baba_cta">#00A2E8</color>
+    <!-- Ring around slider thumbs, so the thumb stays distinct from the active track. -->
+    <color name="baba_thumb_stroke">#0B1320</color>
+    <color name="baba_slider_halo">#3300A2E8</color>
+    <!-- Border of unselected choices (segments, cards, chips); text fields keep baba_outline_input. -->
+    <color name="baba_control_stroke">#9DB2C7</color>
+    <!-- Outline of a switch that is off. -->
+    <color name="baba_switch_off_outline">#6B87A2</color>
 </resources>

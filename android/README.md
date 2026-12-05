@@ -47,8 +47,8 @@ android/
 │   │   ├── java/com/babatts/overlay/
 │   │   │   ├── capture/                 # Screen recording + YouTube Live (RootEncoder)
 │   │   │   │   ├── ScreenCaptureService.kt  # Foreground capture service, encoder, reconnect
-│   │   │   │   ├── CameraPipFilterRender.kt # In-place scissored GL front-camera PiP filter
-│   │   │   │   ├── FrontCameraSession.kt    # Lightweight Camera2 front-camera session manager
+│   │   │   │   ├── CameraPipFilterRender.kt # In-place scissored GL camera PiP filter
+│   │   │   │   ├── PipCameraSession.kt      # Lightweight Camera2 session (front or back lens)
 │   │   │   │   ├── DuckingAudioSource.kt    # Game/TTS/mic capture, ducking, TTS check
 │   │   │   │   ├── TtsCaptureMonitor.kt     # Warns when viewers can't hear TTS
 │   │   │   │   ├── StreamKeyStore.kt        # Keystore-encrypted stream key
@@ -96,16 +96,16 @@ Output APK location:
 `android/app/build/outputs/apk/debug/app-debug.apk`
 
 ### Release signing
-Release builds (`./gradlew assembleRelease`) are minified and signed with the release key from `~/.baba-tts/signing/keystore.properties` (or the file named by `BABA_TTS_KEYSTORE_PROPERTIES`):
+Release builds (`./gradlew assembleRelease`) are minified and signed with the release key in `android/keys/` (or the properties file named by `BABA_TTS_KEYSTORE_PROPERTIES`). `android/keys/keystore.properties`:
 ```properties
-storeFile=C:/path/to/baba-tts-release.jks
+storeFile=baba-tts-release.jks
 storePassword=...
 keyAlias=baba-tts
 keyPassword=...
 ```
-- The keystore and its passwords stay **outside the repo** and must never be committed. Back them up: without them no update can ever be installed over an existing copy.
+- `android/keys/` is git-ignored: the keystore and its passwords must **never be committed or pushed**. Back them up somewhere else too (password manager, USB drive): without them no update can ever be installed over an existing copy.
 - Without that file, release builds come out unsigned.
-- Register the release key's SHA-1 for YouTube sign-in (see below).
+- YouTube sign-in uses one OAuth client for debug and release builds (see below); the release key needs no extra registration.
 - Releases from v0.0.6-beta on are signed with this key; earlier betas were debug-signed, so they must be uninstalled once.
 
 ### Publishing a release
@@ -138,7 +138,7 @@ The app captures the Android display alongside internal audio (games + Baba TTS 
 - **Quality:** **720p** (3 Mbps default, 30 fps) or **1080p** (5 Mbps default, 30 fps). If the phone's encoder can't do 1080p, the app steps down to 720p and says so.
 - **Video bitrate:** **Auto** (starts at 3 Mbps for 720p / 5 Mbps for 1080p and adapts to network congestion while streaming) or fixed presets (**2M**, **3M**, **5M**, **8M**). Note that when saving a copy while live, *Auto* congestion scaling also applies to the local MP4 file.
 - **Frame:** *Fit* adds black bars; *Fill* crops the edges to fill the frame.
-- **Front camera:** toggles a rounded small front-camera corner over the recorded/streamed frame (composited inside the OpenGL encode pipeline so your phone screen stays unobstructed and Fill-mode cropping never cuts off corner cameras). Supports **TL / TR / BL / BR** presets, free dragging anywhere inside the stage preview, **S / M / L / XL / XXL** sizes, and **Mirror camera** — all adjustable **live during an active stream**. If camera permission is denied or no front camera exists, the stream continues screen-only with a non-fatal warning.
+- **Camera:** toggles a rounded small camera corner over the recorded/streamed frame (composited inside the OpenGL encode pipeline so your phone screen stays unobstructed and Fill-mode cropping never cuts off corner cameras). **Which camera** picks **Front** or **Back** (shown when the phone has both) and can be switched **live**; the app opens the new lens only after the old one has fully closed, since many phones can't run two cameras at once. Supports corner presets, tap or drag anywhere inside the stage preview, **S / M / L / XL / XXL** sizes, and **Mirror camera** for the front lens (the back camera is never mirrored) — all adjustable **live during an active stream**. If camera permission is denied or the phone has no camera, the stream continues screen-only with a non-fatal warning.
 - **Mic volume:** 0–200% with a live level meter. Changes are heard at once, also in the middle of a stream or recording. A hard limiter keeps the mic at or below −3 dBFS.
 - **Noise removal:** **Off**, **Standard** (the phone's own) or **Strong** ([RNNoise](https://github.com/xiph/rnnoise), runs on the phone). Can be switched while live.
 - **Auto-lower game sound** (set before starting): lowers game and other phone audio to 30% while TTS speaks or you talk into the mic, and comes back after. Mic and TTS always come first: if everything together would overload, only the phone audio is turned down. Use headphones: without them, loud game sound picked up by the mic can also trigger ducking.
@@ -157,11 +157,15 @@ The app captures the Android display alongside internal audio (games + Baba TTS 
 
 ## 🔑 YouTube sign-in setup
 
-The **Go Live** tab supports one-tap **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and reads your own live chat without a channel ID).
+The **Go Live** tab supports **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and reads your own live chat without a channel ID).
+
+- Sign-in opens **Google's own sign-in page** in a browser tab (OAuth with PKCE, redirect `com.babatts.overlay:/oauth2redirect`). Google shows its account **and channel** picker, so any channel on the account works, including **brand-account channels**. (Android's built-in Google sign-in only ever returned the account's default channel.)
+- **Switch** opens the same page; the current channel stays connected until the new one is confirmed.
+- The refresh token is encrypted with an Android Keystore key and excluded from backups; access tokens are kept in memory only. **Use key** signs out and revokes it at Google.
 
 > **Note:** If you only want to use the **stream-key** option (pasting a stream key or `rtmps://` URL directly), **none of the setup below is required**.
 
-Because Android OAuth clients are matched by package name and signing certificate SHA-1 (with no client secret shipped in the APK), each build key requires an OAuth client in your own Google Cloud project:
+Sign-in needs one OAuth client in your own Google Cloud project (no client secret is shipped in the APK):
 
 1. **Create a Google Cloud project** in the [Google Cloud Console](https://console.cloud.google.com/).
 2. **Enable the API:** Go to **APIs & Services → Library**, search for **YouTube Data API v3**, and click **Enable**.
@@ -170,7 +174,7 @@ Because Android OAuth clients are matched by package name and signing certificat
    - Choose **External** user type and keep publishing status in **Testing** mode.
    - Add the `https://www.googleapis.com/auth/youtube` scope.
    - Add your Google account(s) under **Test users** (Google allows up to **100 test users** in Testing mode; during sign-in Google will display an *"unverified app"* warning that you can continue past).
-4. **Get your signing certificate SHA-1:**
+4. **Get a signing certificate SHA-1** (the Console's Android client form asks for one):
    - For local **debug** builds, inspect the Android debug keystore (`androiddebugkey`):
      ```bash
      # macOS / Linux
@@ -180,13 +184,16 @@ Because Android OAuth clients are matched by package name and signing certificat
      keytool -list -v -keystore "$env:USERPROFILE\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
      ```
      (Or run `./gradlew signingReport` inside `android/` and copy the `SHA1` under `Variant: debug`.)
-   - **Release builds** signed with a different keystore need their **own** Android OAuth client registered with the release keystore's SHA-1.
+   - The debug or the release SHA-1 is fine; the web sign-in flow doesn't check it, so one client covers both builds.
 5. **Create the Android OAuth client:**
    - Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
    - Application type: **Android**.
    - Package name: `com.babatts.overlay`.
    - SHA-1 certificate fingerprint: paste the SHA-1 from step 4.
-   - Save (no code changes or client IDs need to be pasted into the app; Play Services matches package name + SHA-1 automatically, though changes can take a few minutes to propagate).
+   - Under **Advanced settings**, tick **Enable custom URI scheme**. Without it Google shows *"Access blocked … Error 400: invalid_request"*, because the app's redirect uses the `com.babatts.overlay:` scheme.
+   - Save, then put the client ID in `YouTubeOAuth.CLIENT_ID` (`app/src/main/java/com/babatts/overlay/capture/youtube/YouTubeOAuth.kt`). Client IDs are public; there is no client secret. Changes can take a few minutes to propagate.
+   - The web sign-in flow doesn't check the signing certificate, so debug and release builds both work with this one client.
+   - If Google ever stops allowing custom URI schemes for the client, the fallback is a **Web** OAuth client with an HTTPS App Link redirect.
 
 ### Quota Notes
 - YouTube Data API v3 has a default quota of **10,000 units/day**.

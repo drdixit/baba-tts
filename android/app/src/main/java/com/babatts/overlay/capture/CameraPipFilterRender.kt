@@ -28,7 +28,8 @@ import kotlin.math.floor
  *   fragment reduction at 1080p) and eliminating per-filter 1080p color+depth FBO allocations (~12.4 MB).
  * - Uses `highp` precision when supported to eliminate fp16 SDF edge/border quantization at 1080p.
  * - Uses `cameraDisplayCompensationDegrees` (not `sensor + display`) + inverted mirror check because
- *   Android `camera_service` already bakes front-camera sensor rotation and mirror flip into `SurfaceTexture.getTransformMatrix()`.
+ *   Android `camera_service` already bakes sensor rotation (and, for the front camera only, a mirror flip)
+ *   into `SurfaceTexture.getTransformMatrix()`.
  * - Runs a 4-tap sub-pixel box sample inside the PiP to reduce 2.4x-3.0x downscale shimmer.
  * - Registers `SurfaceTexture.OnFrameAvailableListener` on [surfaceHandler] (zero main-Looper wakeups).
  */
@@ -41,6 +42,8 @@ class CameraPipFilterRender(
     private data class PipRenderState(
         val cameraEnabled: Boolean = true,
         val mirrorSelfie: Boolean = CaptureConfig.DEFAULT_CAMERA_MIRROR,
+        /** The camera service mirrors only the front camera's picture. */
+        val frontFacing: Boolean = true,
         val cameraBufferWidth: Int = 640,
         val cameraBufferHeight: Int = 480,
         val sensorOrientationDeg: Int = 270,
@@ -249,6 +252,13 @@ class CameraPipFilterRender(
         }
     }
 
+    fun setFrontFacing(front: Boolean) {
+        val current = renderState
+        if (current.frontFacing != front) {
+            renderState = current.copy(frontFacing = front)
+        }
+    }
+
     fun setMirrorHorizontal(mirror: Boolean) {
         val current = renderState
         if (current.mirrorSelfie != mirror) {
@@ -399,7 +409,10 @@ class CameraPipFilterRender(
             GLES20.glUniform2f(uSubTexelStepHandle, subTexelStepX, subTexelStepY)
             GLES20.glUniform1f(uCornerRadiusPxHandle, cornerRadiusPx)
             GLES20.glUniform1f(uBorderPxHandle, borderPx)
-            GLES20.glUniform1f(uInvertMirrorXHandle, if (snap.mirrorSelfie) 0f else 1f)
+            GLES20.glUniform1f(
+                uInvertMirrorXHandle,
+                if (CaptureConfig.cameraNeedsFlip(snap.frontFacing, snap.mirrorSelfie)) 1f else 0f
+            )
             GLES20.glUniform1f(uRotationStepsHandle, rotationSteps)
 
             GLES20.glUniform1i(uCameraSamplerHandle, 0)

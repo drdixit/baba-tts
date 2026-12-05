@@ -19,5 +19,6 @@ local.properties
 *.jks
 *.keystore
 
-# Release signing (kept outside the repo; never commit)
+# Release signing key and passwords: never commit or push (see AGENTS.md)
+keys/
 keystore.properties

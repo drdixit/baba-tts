@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dialog scrim; darker at night so the bright main button doesn't show through. -->
+    <item name="baba_dialog_dim" format="float" type="dimen">0.6</item>
+</resources>

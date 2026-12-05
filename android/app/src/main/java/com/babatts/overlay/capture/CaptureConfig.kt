@@ -233,6 +233,17 @@ enum class CameraPipSize(
     }
 }
 
+/** Which camera films the picture-in-picture. */
+enum class CameraFacing(val prefValue: String) {
+    FRONT("front"),
+    BACK("back");
+
+    companion object {
+        fun fromPref(value: String?): CameraFacing =
+            entries.firstOrNull { it.prefValue.equals(value?.trim(), ignoreCase = true) } ?: FRONT
+    }
+}
+
 enum class CameraPipCorner(
     val prefValue: String,
     val shortName: String,
@@ -618,10 +629,19 @@ object CaptureConfig {
     }
 
     /**
+     * Whether the shader must flip the camera picture horizontally. The camera service already
+     * mirrors the front camera, so it flips only to undo that when [mirror] is off. The back
+     * camera is never mirrored, whatever [mirror] says.
+     */
+    fun cameraNeedsFlip(frontFacing: Boolean, mirror: Boolean): Boolean = frontFacing && !mirror
+
+    /**
      * Clockwise rotation (0, 90, 180, 270) applied on top of [android.graphics.SurfaceTexture.getTransformMatrix].
-     * Because Android's camera service already bakes front-camera SENSOR_ORIENTATION into the
-     * SurfaceTexture buffer transform, only display rotation compensation (`(360 - displayRotationDeg) % 360`)
-     * is needed — matching RootEncoder's `GlStreamInterface`.
+     * The camera service already bakes SENSOR_ORIENTATION (and, for the front camera, the mirror)
+     * into the SurfaceTexture transform, so only display rotation compensation
+     * (`(360 - displayRotationDeg) % 360`) is needed. It is the same for both lenses: Android's
+     * reference formula turns the front camera by `-(sensor + display)` after its mirror and the
+     * back camera by `sensor - display`, i.e. `-display` on top of the sensor part for both.
      */
     fun cameraDisplayCompensationDegrees(displayRotationDegrees: Int): Int {
         val norm = ((displayRotationDegrees % 360) + 360) % 360

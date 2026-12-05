@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="baba_dialog_dim" format="float" type="dimen">0.7</item>
+</resources>

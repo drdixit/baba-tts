@@ -64,6 +64,8 @@ class ScreenCaptureService : Service() {
         private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 60L * 1000L
 
         private const val TAG = "ScreenCaptureService"
+        /** A closing camera that never reports closed is treated as closed after this long. */
+        private const val CAMERA_CLOSE_FALLBACK_MS = 6_000L
         const val CHANNEL_ID = "baba_capture_channel"
         const val NOTIFICATION_ID = 2002
         private const val OVERLAY_CHECK_INTERVAL_MS = 2_000L
@@ -102,6 +104,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_CAMERA_POS_X = "extra_camera_pos_x"
         const val EXTRA_CAMERA_POS_Y = "extra_camera_pos_y"
         const val EXTRA_CAMERA_MIRROR = "extra_camera_mirror"
+        const val EXTRA_CAMERA_FACING = "extra_camera_facing"
 
         private val _statusFlow = MutableStateFlow(CaptureStatus())
         val statusFlow: StateFlow<CaptureStatus> = _statusFlow.asStateFlow()
@@ -147,9 +150,19 @@ class ScreenCaptureService : Service() {
     private var activeCameraPosX: Float = CaptureConfig.DEFAULT_CAMERA_POS_X
     private var activeCameraPosY: Float = CaptureConfig.DEFAULT_CAMERA_POS_Y
     private var activeCameraMirror: Boolean = CaptureConfig.DEFAULT_CAMERA_MIRROR
+    private var activeCameraFacing: CameraFacing = CameraFacing.FRONT
+    /**
+     * Cameras still closing in the background, across sessions. Many phones can't run two cameras
+     * at once, so no camera opens while this is above zero; [cameraReopenWanted] opens it once
+     * they're closed. Counted on [cameraCloseHandler], which stopping a session never clears.
+     */
+    private var cameraClosesInFlight = 0
+    private val cameraCloseHandler = Handler(Looper.getMainLooper())
+    /** The camera should open (on [activeCameraFacing]) as soon as no close is in flight. */
+    private var cameraReopenWanted = false
     private var foregroundIncludesCamera: Boolean = false
     @Volatile
-    private var frontCameraSession: FrontCameraSession? = null
+    private var frontCameraSession: PipCameraSession? = null
     @Volatile
     private var cameraPipFilter: CameraPipFilterRender? = null
     @Volatile
@@ -311,15 +324,19 @@ class ScreenCaptureService : Service() {
         val useMic = requestedMic && micGranted
         val requestedCamera = intent.getBooleanExtra(EXTRA_CAMERA_ENABLED, false)
         val cameraGranted = ScreenCaptureManager.hasCameraPermission(this)
-        val hasFrontCamera = ScreenCaptureManager.hasFrontCamera(this)
-        val useCamera = requestedCamera && cameraGranted && hasFrontCamera
+        val cameraFacing = ScreenCaptureManager.resolveCameraFacing(
+            ScreenCaptureManager.cameraFacings(this),
+            CameraFacing.fromPref(intent.getStringExtra(EXTRA_CAMERA_FACING))
+        )
+        val hasCamera = cameraFacing != null
+        val useCamera = requestedCamera && cameraGranted && hasCamera
         val cameraSize = CameraPipSize.fromPref(intent.getStringExtra(EXTRA_CAMERA_SIZE))
         val cameraPosX = intent.getFloatExtra(EXTRA_CAMERA_POS_X, CaptureConfig.DEFAULT_CAMERA_POS_X).coerceIn(0f, 1f)
         val cameraPosY = intent.getFloatExtra(EXTRA_CAMERA_POS_Y, CaptureConfig.DEFAULT_CAMERA_POS_Y).coerceIn(0f, 1f)
         val cameraMirror = intent.getBooleanExtra(EXTRA_CAMERA_MIRROR, CaptureConfig.DEFAULT_CAMERA_MIRROR)
         val cameraStartWarning = when {
             requestedCamera && !cameraGranted -> getString(R.string.capture_warning_camera_permission)
-            requestedCamera && !hasFrontCamera -> getString(R.string.capture_warning_no_front_camera)
+            requestedCamera && !hasCamera -> getString(R.string.capture_warning_no_front_camera)
             else -> null
         }
         val mode = CaptureMode.fromPref(intent.getStringExtra(EXTRA_MODE))
@@ -439,6 +456,7 @@ class ScreenCaptureService : Service() {
         activeCameraPosX = cameraPosX
         activeCameraPosY = cameraPosY
         activeCameraMirror = cameraMirror
+        activeCameraFacing = cameraFacing ?: CameraFacing.FRONT
         activeCaptureWarning = null
         activeCameraWarning = effectiveCameraWarning
         isOverlayOffWarningActive = mode.includesStream && !FloatingOverlayService.isRunning
@@ -811,6 +829,12 @@ class ScreenCaptureService : Service() {
         activeCameraPosX = intent.getFloatExtra(EXTRA_CAMERA_POS_X, activeCameraPosX).coerceIn(0f, 1f)
         activeCameraPosY = intent.getFloatExtra(EXTRA_CAMERA_POS_Y, activeCameraPosY).coerceIn(0f, 1f)
         activeCameraMirror = intent.getBooleanExtra(EXTRA_CAMERA_MIRROR, activeCameraMirror)
+        val requestedFacing = intent.getStringExtra(EXTRA_CAMERA_FACING)?.let { CameraFacing.fromPref(it) }
+        val newFacing = requestedFacing?.let {
+            ScreenCaptureManager.resolveCameraFacing(ScreenCaptureManager.cameraFacings(this), it)
+        } ?: activeCameraFacing
+        val facingChanged = newFacing != activeCameraFacing
+        activeCameraFacing = newFacing
 
         val stream = genericStream ?: return
         cameraPipFilter?.let { filter ->
@@ -818,25 +842,28 @@ class ScreenCaptureService : Service() {
             filter.setMirrorHorizontal(activeCameraMirror)
         }
 
-        if (requestedEnabled && activeCameraEnabled && cameraPipFilter != null) {
+        if (requestedEnabled && activeCameraEnabled && (cameraPipFilter != null || cameraReopenWanted)) {
+            // A reopen that is already waiting picks up the latest lens by itself.
+            if (facingChanged && cameraPipFilter != null) switchCameraLens(stream)
             return
         }
 
         if (!requestedEnabled) {
             activeCameraEnabled = false
             activeCameraWarning = null
+            cameraReopenWanted = false
             closeCameraPipeline()
             refreshCurrentRunningState()
             return
         }
 
         val cameraGranted = ScreenCaptureManager.hasCameraPermission(this)
-        val hasFrontCamera = ScreenCaptureManager.hasFrontCamera(this)
+        val hasCamera = ScreenCaptureManager.hasCamera(this)
         if (!cameraGranted) {
             handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_permission))
             return
         }
-        if (!hasFrontCamera) {
+        if (!hasCamera) {
             handleCameraRuntimeIssue(getString(R.string.capture_warning_no_front_camera))
             return
         }
@@ -930,16 +957,33 @@ class ScreenCaptureService : Service() {
         refreshCurrentRunningState()
     }
 
+    /**
+     * Switches lens mid-stream: closes the current camera, and [startCameraPipeline] opens the
+     * other one once it has fully closed. Taps meanwhile only change [activeCameraFacing].
+     */
+    private fun switchCameraLens(stream: GenericStream) {
+        closeCameraPipeline(waitForClose = false)
+        startCameraPipeline(stream, sessionGeneration)
+    }
+
+    /** Opens the camera now, or as soon as every camera that is still closing has closed. */
     private fun startCameraPipeline(stream: GenericStream, generation: Int) {
         if (generation != sessionGeneration || isStopping || !activeCameraEnabled) return
         closeCameraPipeline(waitForClose = false)
+        if (cameraClosesInFlight > 0) {
+            cameraReopenWanted = true
+            return
+        }
+        cameraReopenWanted = false
         try {
             lateinit var filter: CameraPipFilterRender
-            lateinit var session: FrontCameraSession
-            session = FrontCameraSession(
+            lateinit var session: PipCameraSession
+            val facing = activeCameraFacing
+            session = PipCameraSession(
                 context = applicationContext,
+                facing = facing,
                 onOpened = { bufW, bufH, sensorOrientation ->
-                    Log.i(TAG, "Front camera opened for PiP (${bufW}x${bufH})")
+                    Log.i(TAG, "${facing.prefValue} camera opened for PiP (${bufW}x${bufH})")
                     mainHandler.post {
                         if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@post
                         filter.setCameraBufferInfo(bufW, bufH, sensorOrientation)
@@ -947,14 +991,14 @@ class ScreenCaptureService : Service() {
                     }
                 },
                 onDisconnected = {
-                    Log.w(TAG, "Front camera disconnected during capture")
+                    Log.w(TAG, "Camera disconnected during capture")
                     mainHandler.post {
                         if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@post
                         handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_disconnected))
                     }
                 },
                 onError = { error ->
-                    Log.w(TAG, "Front camera error: $error")
+                    Log.w(TAG, "Camera error: $error")
                     mainHandler.post {
                         if (generation != sessionGeneration || isStopping || cameraPipFilter !== filter) return@post
                         handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
@@ -979,6 +1023,7 @@ class ScreenCaptureService : Service() {
             )
             lastDisplayRotationDeg = currentDisplayRotationDegrees()
             filter.setDisplayRotationDegrees(lastDisplayRotationDeg)
+            filter.setFrontFacing(facing == CameraFacing.FRONT)
             filter.setMirrorHorizontal(activeCameraMirror)
             updateCameraPipGeometry(filter)
             filter.setCameraEnabled(true)
@@ -1013,22 +1058,35 @@ class ScreenCaptureService : Service() {
                     }
                 }
             } else {
+                cameraClosesInFlight++
+                val stream = genericStream
+                var finished = false
+                // Runs once: when the camera reports closed, or after a bounded wait if it never does.
+                val finish = Runnable {
+                    if (finished) return@Runnable
+                    finished = true
+                    // Only from the stream it was added to; a newer session has its own.
+                    if (filter != null && stream != null && stream === genericStream) {
+                        try {
+                            stream.getGlInterface().removeFilter(filter)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Error removing camera PiP filter after close", e)
+                        }
+                    }
+                    onCameraCloseFinished()
+                }
+                cameraCloseHandler.postDelayed(finish, CAMERA_CLOSE_FALLBACK_MS)
                 // Close Camera2 HAL before removing the GL filter so SurfaceTexture isn't destroyed under an active session.
                 session.closeAsync {
-                    if (filter != null) {
-                        mainHandler.post {
-                            try {
-                                genericStream?.getGlInterface()?.removeFilter(filter)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Error removing camera PiP filter after close", e)
-                            }
-                        }
+                    cameraCloseHandler.post {
+                        cameraCloseHandler.removeCallbacks(finish)
+                        finish.run()
                     }
                 }
             }
         } else {
             if (waitForClose) {
-                FrontCameraSession.awaitPendingClose()
+                PipCameraSession.awaitPendingClose()
             }
             if (filter != null) {
                 try {
@@ -1040,7 +1098,24 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    private fun onCameraCloseFinished() {
+        cameraClosesInFlight = (cameraClosesInFlight - 1).coerceAtLeast(0)
+        if (cameraClosesInFlight > 0) return
+        if (!cameraReopenWanted) {
+            if (!isRunning) stopSelfIfIdle()
+            return
+        }
+        val stream = genericStream
+        if (stream == null || isStopping || !activeCameraEnabled) {
+            cameraReopenWanted = false
+            return
+        }
+        startCameraPipeline(stream, sessionGeneration)
+        refreshCurrentRunningState()
+    }
+
     private fun handleCameraRuntimeIssue(warning: String) {
+        cameraReopenWanted = false
         activeCameraEnabled = false
         activeCameraWarning = warning
         closeCameraPipeline(waitForClose = false)
@@ -1362,7 +1437,7 @@ class ScreenCaptureService : Service() {
                         cameraOpenRequestedElapsedMs > 0L &&
                         now - cameraOpenRequestedElapsedMs > 6_000L
                     if (stalledAfterFirstFrame || stalledBeforeFirstFrame) {
-                        Log.w(TAG, "Front camera produced no frames for > 6s; falling back to screen-only")
+                        Log.w(TAG, "Camera produced no frames for > 6s; falling back to screen-only")
                         handleCameraRuntimeIssue(getString(R.string.capture_warning_camera_error))
                     }
                 }
@@ -1561,7 +1636,8 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopSelfIfIdle() {
-        if (!isRunning && pendingBroadcastCleanups.get() == 0) {
+        // Also waits for cameras still closing, so the next session's camera can wait for them.
+        if (!isRunning && pendingBroadcastCleanups.get() == 0 && cameraClosesInFlight == 0) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -1576,6 +1652,8 @@ class ScreenCaptureService : Service() {
             displayListenerRegistered = false
         }
         closeCameraPipeline(waitForClose = true)
+        // Closes still in flight keep counting, so the next session's camera waits for them too.
+        cameraReopenWanted = false
         activeCameraEnabled = false
         foregroundIncludesCamera = false
         foregroundIncludesMic = false
@@ -1778,6 +1856,7 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
+        cameraCloseHandler.removeCallbacksAndMessages(null)
         // Without a session there is nothing to stop, and the last status must stay on screen.
         if (!isStopping && (isRunning || genericStream != null || mediaProjection != null)) {
             stopCaptureInternal(errorMessage = null)

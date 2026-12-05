@@ -3,4 +3,5 @@
     <exclude domain="sharedpref" path="baba_capture_prefs.xml" />
     <exclude domain="sharedpref" path="baba_overlay_prefs.xml" />
     <exclude domain="sharedpref" path="baba_settings_prefs.xml" />
+    <exclude domain="sharedpref" path="baba_youtube_auth.xml" />
 </full-backup-content>

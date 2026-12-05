@@ -56,6 +56,16 @@ class CameraPositionStageView @JvmOverloads constructor(
     private val stageRect = RectF()
     private val pipRect = RectF()
 
+    /** The app's UI font, so text drawn here matches the rest of the screen. */
+    private fun uiTypeface(bold: Boolean): android.graphics.Typeface {
+        val base = try {
+            androidx.core.content.res.ResourcesCompat.getFont(context, R.font.font_baba_ui)
+        } catch (_: Exception) {
+            null
+        } ?: android.graphics.Typeface.DEFAULT
+        return android.graphics.Typeface.create(base, if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    }
+
     private val stageBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = ContextCompat.getColor(context, R.color.baba_overlay_bg)
@@ -65,7 +75,7 @@ class CameraPositionStageView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * density
         color = ContextCompat.getColor(context, R.color.baba_stage_line)
-        alpha = 90
+        alpha = 150
     }
 
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -97,18 +107,28 @@ class CameraPositionStageView @JvmOverloads constructor(
         color = ContextCompat.getColor(context, android.R.color.white)
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, resources.displayMetrics)
         textAlign = Paint.Align.CENTER
-        isFakeBoldText = true
+        typeface = uiTypeface(bold = true)
     }
 
     private val stageLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.baba_stage_line)
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10f, resources.displayMetrics)
         textAlign = Paint.Align.CENTER
+        typeface = uiTypeface(bold = false)
     }
 
     private var dragGrabOffsetX = 0f
     private var dragGrabOffsetY = 0f
     private var isDragging = false
+    private var isTapCandidate = false
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+
+    private companion object {
+        /** Extra room around the camera box that still grabs it. */
+        const val PIP_TOUCH_SLOP_DP = 12f
+    }
 
     fun setNormalizedPosition(x: Float, y: Float) {
         val clampedX = x.coerceIn(0f, 1f)
@@ -212,7 +232,9 @@ class CameraPositionStageView @JvmOverloads constructor(
             hudHintPaint
         )
 
-        val stageCaption = if (orientation.isVertical) "9:16 · Drag to move" else "16:9 · Drag to move"
+        val stageCaption = context.getString(
+            if (orientation.isVertical) R.string.camera_stage_caption_vertical else R.string.camera_stage_caption_horizontal
+        )
         canvas.drawText(
             stageCaption,
             stageRect.centerX(),
@@ -229,6 +251,10 @@ class CameraPositionStageView @JvmOverloads constructor(
         canvas.drawText("CAM", pipRect.centerX(), textBaseline, pipLabelPaint)
     }
 
+    /**
+     * Dragging starts only on the camera box (with some slop), so a swipe that starts on the
+     * empty preview scrolls the page. A tap elsewhere on the preview moves the box there.
+     */
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return false
         updateRects()
@@ -237,32 +263,49 @@ class CameraPositionStageView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!stageRect.contains(event.x, event.y)) return false
-                parent?.requestDisallowInterceptTouchEvent(true)
-                isDragging = true
-                if (pipRect.contains(event.x, event.y)) {
-                    dragGrabOffsetX = event.x - pipRect.left
-                    dragGrabOffsetY = event.y - pipRect.top
+                val slop = PIP_TOUCH_SLOP_DP * density
+                val grab = RectF(pipRect).apply { inset(-slop, -slop) }
+                if (grab.contains(event.x, event.y)) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    isDragging = true
+                    dragGrabOffsetX = (event.x - pipRect.left).coerceIn(0f, pipRect.width())
+                    dragGrabOffsetY = (event.y - pipRect.top).coerceIn(0f, pipRect.height())
                 } else {
-                    dragGrabOffsetX = pipRect.width() / 2f
-                    dragGrabOffsetY = pipRect.height() / 2f
-                    updatePositionFromDrag(event.x - dragGrabOffsetX, event.y - dragGrabOffsetY, isFinal = false)
+                    // Maybe a tap; the scroll view takes over if the finger starts to scroll.
+                    isTapCandidate = true
+                    tapDownX = event.x
+                    tapDownY = event.y
                 }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!isDragging) return false
-                updatePositionFromDrag(event.x - dragGrabOffsetX, event.y - dragGrabOffsetY, isFinal = false)
-                return true
+                if (isDragging) {
+                    updatePositionFromDrag(event.x - dragGrabOffsetX, event.y - dragGrabOffsetY, isFinal = false)
+                    return true
+                }
+                if (isTapCandidate && kotlin.math.hypot(event.x - tapDownX, event.y - tapDownY) > touchSlop) {
+                    isTapCandidate = false
+                }
+                return isTapCandidate
             }
             MotionEvent.ACTION_UP -> {
-                if (!isDragging) return false
-                isDragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                updatePositionFromDrag(event.x - dragGrabOffsetX, event.y - dragGrabOffsetY, isFinal = true)
-                performClick()
-                return true
+                if (isDragging) {
+                    isDragging = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    updatePositionFromDrag(event.x - dragGrabOffsetX, event.y - dragGrabOffsetY, isFinal = true)
+                    performClick()
+                    return true
+                }
+                if (isTapCandidate) {
+                    isTapCandidate = false
+                    updatePositionFromDrag(event.x - pipRect.width() / 2f, event.y - pipRect.height() / 2f, isFinal = true)
+                    performClick()
+                    return true
+                }
+                return false
             }
             MotionEvent.ACTION_CANCEL -> {
+                isTapCandidate = false
                 if (!isDragging) return false
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)

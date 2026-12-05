@@ -96,7 +96,7 @@
     <string name="yt_mode_live">All chat</string>
     <string name="yt_mode_top">Top chat</string>
     <string name="btn_apply_youtube">Connect chat</string>
-    <string name="cd_yt_switch">Enable YouTube Live Chat listener</string>
+    <string name="cd_yt_switch">Read YouTube live chat aloud</string>
 
     <string name="capture_pill_off">Off</string>
     <string name="capture_pill_preparing">Starting</string>
@@ -199,11 +199,14 @@
     <string name="capture_yt_account_signed_in">%1$s</string>
     <string name="btn_yt_sign_in">Sign in with YouTube</string>
     <string name="btn_yt_switch_channel">Switch</string>
-    <string name="yt_switch_channel_message">Google connects one YouTube channel at a time. Choose an account, then pick the channel if Google asks.\n\nIf you aren\'t asked, Google uses that account\'s default channel. To use another channel, make it the default in YouTube (Settings → Account → Advanced settings), or sign out and use that channel\'s stream key.</string>
-    <string name="yt_switch_choose_account">Choose account</string>
-    <string name="yt_switch_use_key">Sign out, use key</string>
+    <string name="yt_switch_channel_message">Pick the account and channel on Google\'s page, including brand-account channels. Your current channel stays until you finish. \"Use key\" signs out and streams with a stream key.</string>
+    <string name="yt_switch_choose_account">Choose channel</string>
+    <string name="yt_switch_use_key">Use key</string>
+    <string name="yt_switch_channel_title">Switch YouTube channel</string>
     <string name="yt_channel_connected">Connected to %1$s</string>
-    <string name="yt_switch_same_channel">Google returned the same channel: %1$s</string>
+    <string name="yt_switch_same_channel">Still on %1$s. To switch, pick another channel on Google\'s page.</string>
+    <string name="yt_error_left_app">You left the app before it could continue. Tap the button again.</string>
+    <string name="yt_error_no_browser">No web browser found. Install or enable Chrome to sign in to YouTube.</string>
     <string name="yt_channel_mismatch">Google returned a different channel (%1$s). Tap Switch to reconnect before going live.</string>
     <string name="btn_yt_signing_in">Signing in…</string>
     <string name="label_capture_broadcast_title">Broadcast title</string>
@@ -226,27 +229,32 @@
     <string name="capture_warning_mic_fgs_blocked">Return to Baba TTS to turn on the microphone.</string>
     <string name="capture_warning_mic_not_live">The microphone can\'t be changed during this session. Stop and start again.</string>
     <string name="capture_warning_camera_permission">Camera permission not granted — streaming screen only.</string>
-    <string name="capture_warning_no_front_camera">No front camera available — streaming screen only.</string>
-    <string name="capture_warning_camera_disconnected">Front camera disconnected — streaming screen only.</string>
-    <string name="capture_warning_camera_error">Front camera unavailable — streaming screen only.</string>
-    <string name="capture_warning_camera_fgs_blocked">Return to Baba TTS to enable Facecam mid-stream.</string>
-    <string name="toast_camera_permission_needed">Camera permission is needed to show your front camera overlay.</string>
+    <string name="capture_warning_no_front_camera">No camera available — streaming screen only.</string>
+    <string name="capture_warning_camera_disconnected">Camera disconnected — streaming screen only.</string>
+    <string name="capture_warning_camera_error">Camera unavailable — streaming screen only.</string>
+    <string name="capture_warning_camera_fgs_blocked">Return to Baba TTS to turn on the camera mid-stream.</string>
+    <string name="toast_camera_permission_needed">Camera permission is needed to show your camera on the stream.</string>
 
     <!-- Facecam PiP controls -->
-    <string name="label_capture_camera">Front camera</string>
-    <string name="cd_capture_camera">Toggle front camera picture-in-picture overlay on recording and stream</string>
+    <string name="label_capture_camera">Camera</string>
+    <string name="cd_capture_camera">Show your camera in a corner of the recording and stream</string>
     <string name="helper_capture_camera_off">Small rounded camera corner over your stream. Adjustable live.</string>
-    <string name="helper_capture_camera_unavailable">No front camera detected on this device.</string>
+    <string name="helper_capture_camera_unavailable">No camera detected on this device.</string>
+    <string name="label_camera_facing">Which camera</string>
+    <string name="camera_facing_front">Front</string>
+    <string name="camera_facing_back">Back</string>
     <string name="label_camera_position">Position</string>
     <string name="helper_camera_position_drag">Drag the box or tap a corner. Works while live too.</string>
-    <string name="camera_corner_tl">TL</string>
-    <string name="camera_corner_tr">TR</string>
-    <string name="camera_corner_bl">BL</string>
-    <string name="camera_corner_br">BR</string>
+    <string name="camera_corner_tl">↖</string>
+    <string name="camera_corner_tr">↗</string>
+    <string name="camera_corner_bl">↙</string>
+    <string name="camera_corner_br">↘</string>
     <string name="cd_camera_corner_tl">Top left corner</string>
     <string name="cd_camera_corner_tr">Top right corner</string>
     <string name="cd_camera_corner_bl">Bottom left corner</string>
     <string name="cd_camera_corner_br">Bottom right corner</string>
+    <string name="camera_position_custom">Custom</string>
+    <string name="helper_camera_back_not_mirrored">The back camera is never mirrored.</string>
     <string name="label_camera_size">Size</string>
     <string name="camera_size_small">S</string>
     <string name="cd_camera_size_small">Small camera</string>
@@ -260,8 +268,10 @@
     <string name="cd_camera_size_huge">Extra extra large camera</string>
     <string name="label_camera_mirror">Mirror camera</string>
     <string name="helper_camera_mirror">Flips your camera like a mirror.</string>
-    <string name="cd_camera_mirror">Toggle horizontal mirroring for front camera PiP</string>
-    <string name="cd_camera_stage">Interactive stream preview for positioning front camera picture-in-picture</string>
+    <string name="cd_camera_mirror">Mirror the front camera picture</string>
+    <string name="cd_camera_stage">Stream preview. Tap or drag to move the camera picture</string>
+    <string name="camera_stage_caption_vertical">9:16 · Tap or drag</string>
+    <string name="camera_stage_caption_horizontal">16:9 · Tap or drag</string>
 
     <!-- Accessibility descriptions -->
     <string name="cd_header_overlay_pill">%1$s. Tap to open the Overlay tab</string>

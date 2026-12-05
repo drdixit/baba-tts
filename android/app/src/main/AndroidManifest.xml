@@ -57,6 +57,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Google's YouTube sign-in page returns here; forwards to MainActivity. -->
+        <activity
+            android:name=".capture.youtube.YouTubeAuthRedirectActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.babatts.overlay" />
+            </intent-filter>
+        </activity>
+
         <!-- Floating Overlay Foreground Service -->
         <service
             android:name=".service.FloatingOverlayService"

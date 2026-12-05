@@ -35,6 +35,7 @@ object ScreenCaptureManager {
     private const val PREF_CAMERA_POS_Y = "capture_camera_pos_y"
     private const val PREF_CAMERA_SIZE = "capture_camera_size"
     private const val PREF_CAMERA_MIRROR = "capture_camera_mirror"
+    private const val PREF_CAMERA_FACING = "capture_camera_facing"
     private const val PREF_YT_SIGNED_IN = "capture_yt_signed_in"
     private const val PREF_YT_CHANNEL_ID = "capture_yt_channel_id"
     private const val PREF_YT_CHANNEL_TITLE = "capture_yt_channel_title"
@@ -62,30 +63,48 @@ object ScreenCaptureManager {
     }
 
     @Volatile
-    private var cachedHasFrontCamera: Boolean? = null
+    private var cachedCameraFacings: Set<CameraFacing>? = null
 
-    fun hasFrontCamera(context: Context): Boolean {
-        cachedHasFrontCamera?.let { return it }
-        return refreshFrontCameraCache(context)
+    /** The cameras this phone has (front and/or back), read from the camera service. */
+    fun cameraFacings(context: Context): Set<CameraFacing> {
+        cachedCameraFacings?.let { return it }
+        return refreshCameraCache(context)
     }
 
-    fun peekFrontCameraAvailable(context: Context): Boolean {
-        cachedHasFrontCamera?.let { return it }
-        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
+    /** Like [cameraFacings] but never asks the camera service; safe on the main thread. */
+    fun peekCameraFacings(context: Context): Set<CameraFacing> {
+        cachedCameraFacings?.let { return it }
+        val pm = context.packageManager
+        return buildSet {
+            if (pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)) add(CameraFacing.FRONT)
+            if (pm.hasSystemFeature(PackageManager.FEATURE_CAMERA)) add(CameraFacing.BACK)
+        }
     }
 
-    fun refreshFrontCameraCache(context: Context): Boolean {
+    fun hasCamera(context: Context): Boolean = cameraFacings(context).isNotEmpty()
+
+    fun peekCameraAvailable(context: Context): Boolean = peekCameraFacings(context).isNotEmpty()
+
+    /** [wanted] when the phone has it, otherwise the camera it does have; null when it has none. */
+    fun resolveCameraFacing(available: Set<CameraFacing>, wanted: CameraFacing): CameraFacing? =
+        if (wanted in available) wanted else available.firstOrNull()
+
+    fun refreshCameraCache(context: Context): Set<CameraFacing> {
         return try {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                ?: return false
-            val result = manager.cameraIdList.any { id ->
-                val chars = manager.getCameraCharacteristics(id)
-                chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+                ?: return emptySet()
+            val result = buildSet {
+                for (id in manager.cameraIdList) {
+                    when (manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)) {
+                        CameraCharacteristics.LENS_FACING_FRONT -> add(CameraFacing.FRONT)
+                        CameraCharacteristics.LENS_FACING_BACK -> add(CameraFacing.BACK)
+                    }
+                }
             }
-            cachedHasFrontCamera = result
+            cachedCameraFacings = result
             result
         } catch (_: Exception) {
-            cachedHasFrontCamera ?: false
+            cachedCameraFacings ?: emptySet()
         }
     }
 
@@ -256,6 +275,13 @@ object ScreenCaptureManager {
         getPrefs(context).edit().putBoolean(PREF_CAMERA_MIRROR, mirror).apply()
     }
 
+    fun loadCameraFacing(context: Context): CameraFacing =
+        CameraFacing.fromPref(getPrefs(context).getString(PREF_CAMERA_FACING, null))
+
+    fun saveCameraFacing(context: Context, facing: CameraFacing) {
+        getPrefs(context).edit().putString(PREF_CAMERA_FACING, facing.prefValue).apply()
+    }
+
     fun isYouTubeSignedIn(context: Context): Boolean {
         val prefs = getPrefs(context)
         return prefs.getBoolean(PREF_YT_SIGNED_IN, false) &&
@@ -370,7 +396,8 @@ object ScreenCaptureManager {
         cameraSize: CameraPipSize = CaptureConfig.DEFAULT_CAMERA_SIZE,
         cameraPosX: Float = CaptureConfig.DEFAULT_CAMERA_POS_X,
         cameraPosY: Float = CaptureConfig.DEFAULT_CAMERA_POS_Y,
-        cameraMirror: Boolean = CaptureConfig.DEFAULT_CAMERA_MIRROR
+        cameraMirror: Boolean = CaptureConfig.DEFAULT_CAMERA_MIRROR,
+        cameraFacing: CameraFacing = CameraFacing.FRONT
     ): Boolean {
         // Never start the service without valid consent or on unsupported APIs: the
         // mediaProjection FGS type would throw, or the service could not call startForeground.
@@ -393,6 +420,7 @@ object ScreenCaptureManager {
             putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_X, cameraPosX.coerceIn(0f, 1f))
             putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_Y, cameraPosY.coerceIn(0f, 1f))
             putExtra(ScreenCaptureService.EXTRA_CAMERA_MIRROR, cameraMirror)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_FACING, cameraFacing.prefValue)
             if (!youtubeBroadcastId.isNullOrBlank()) {
                 putExtra(ScreenCaptureService.EXTRA_YOUTUBE_BROADCAST_ID, youtubeBroadcastId)
                 putExtra(ScreenCaptureService.EXTRA_BROADCAST_CREATED_BY_APP, broadcastCreatedByApp)
@@ -408,7 +436,8 @@ object ScreenCaptureManager {
         size: CameraPipSize,
         posX: Float,
         posY: Float,
-        mirror: Boolean
+        mirror: Boolean,
+        facing: CameraFacing
     ) {
         if (!isSupportedApi()) return
         val intent = Intent(context, ScreenCaptureService::class.java).apply {
@@ -418,6 +447,7 @@ object ScreenCaptureManager {
             putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_X, posX.coerceIn(0f, 1f))
             putExtra(ScreenCaptureService.EXTRA_CAMERA_POS_Y, posY.coerceIn(0f, 1f))
             putExtra(ScreenCaptureService.EXTRA_CAMERA_MIRROR, mirror)
+            putExtra(ScreenCaptureService.EXTRA_CAMERA_FACING, facing.prefValue)
         }
         try {
             context.startService(intent)

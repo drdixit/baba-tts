@@ -15,14 +15,14 @@ plugins {
 }
 
 /**
- * Release signing key. It lives outside the repo, by default in ~/.baba-tts/signing/; set
- * BABA_TTS_KEYSTORE_PROPERTIES to use another file. Without it, release builds come out unsigned.
+ * Release signing key. It lives in android/keys/, which git ignores and must never be pushed;
+ * set BABA_TTS_KEYSTORE_PROPERTIES to use another file. Without it, release builds come out
+ * unsigned. A relative storeFile is read from the same folder as the properties file.
  */
+val releaseSigningFile = System.getenv("BABA_TTS_KEYSTORE_PROPERTIES")?.let { File(it) }
+    ?: rootProject.file("keys/keystore.properties")
 val releaseSigning = Properties()
-File(
-    System.getenv("BABA_TTS_KEYSTORE_PROPERTIES")
-        ?: "${System.getProperty("user.home")}/.baba-tts/signing/keystore.properties"
-).takeIf { it.isFile }?.inputStream()?.use { releaseSigning.load(it) }
+releaseSigningFile.takeIf { it.isFile }?.inputStream()?.use { releaseSigning.load(it) }
 
 android {
     namespace = "com.babatts.overlay"
@@ -33,8 +33,8 @@ android {
         applicationId = "com.babatts.overlay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.0.6-beta"
+        versionCode = 7
+        versionName = "0.0.7-beta"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -53,7 +53,9 @@ android {
     signingConfigs {
         if (releaseSigning.isNotEmpty()) {
             create("release") {
-                storeFile = file(releaseSigning.getProperty("storeFile"))
+                storeFile = File(releaseSigning.getProperty("storeFile")).let {
+                    if (it.isAbsolute) it else File(releaseSigningFile.absoluteFile.parentFile, it.path)
+                }
                 storePassword = releaseSigning.getProperty("storePassword")
                 keyAlias = releaseSigning.getProperty("keyAlias")
                 keyPassword = releaseSigning.getProperty("keyPassword")
@@ -102,7 +104,7 @@ dependencies {
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
-    implementation("com.google.android.gms:play-services-auth:22.0.0")
+    implementation("androidx.browser:browser:1.8.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

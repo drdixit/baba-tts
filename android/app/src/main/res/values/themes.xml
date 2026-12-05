@@ -26,6 +26,7 @@
         <item name="colorOnSurfaceVariant">@color/baba_text_secondary</item>
         <item name="colorOutline">@color/baba_outline_input</item>
         <item name="colorOutlineVariant">@color/baba_card_border</item>
+        <item name="materialSwitchStyle">@style/Widget.BabaTTS.Switch</item>
 
         <item name="textAppearanceHeadlineSmall">@style/TextAppearance.BabaTTS.DialogTitle</item>
         <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
@@ -37,6 +38,7 @@
 
     <style name="ThemeOverlay.BabaTTS.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="colorSurface">@color/baba_dialog</item>
+        <item name="android:backgroundDimAmount">@dimen/baba_dialog_dim</item>
         <item name="android:checkedTextViewStyle">@style/Widget.BabaTTS.DialogItem</item>
         <item name="checkedTextViewStyle">@style/Widget.BabaTTS.DialogItem</item>
     </style>
@@ -80,10 +82,14 @@
         <item name="android:textSize">11sp</item>
     </style>
 
+    <style name="Widget.BabaTTS.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="trackDecorationTint">@color/baba_switch_track_outline</item>
+    </style>
+
     <style name="Widget.BabaTTS.SegmentedButton" parent="Widget.Material3.Button.OutlinedButton">
         <item name="android:fontFamily">@font/font_baba_ui</item>
         <item name="fontFamily">@font/font_baba_ui</item>
-        <item name="android:minHeight">44dp</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:insetTop">0dp</item>
         <item name="android:insetBottom">0dp</item>
         <item name="android:paddingStart">6dp</item>

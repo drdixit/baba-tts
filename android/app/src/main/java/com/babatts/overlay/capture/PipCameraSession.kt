@@ -22,20 +22,21 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight Camera2 front-camera session backed by a single persistent [HandlerThread].
+ * Lightweight Camera2 session for the front or back camera ([facing]) backed by a single persistent [HandlerThread].
  *
  * Guarantees synchronized teardown ordering before GL `SurfaceTexture` release, handles async
  * errors without dropping filter-removal callbacks, avoids main-thread HAL blocking, and uses
  * dim-light-friendly AE FPS ranges (`[24, 30]` / `[15, 30]`).
  */
-class FrontCameraSession(
+class PipCameraSession(
     private val context: Context,
+    private val facing: CameraFacing,
     private val onOpened: (width: Int, height: Int, sensorOrientation: Int) -> Unit,
     private val onDisconnected: () -> Unit,
     private val onError: (String) -> Unit
 ) {
 
-    data class FrontCameraSpec(
+    data class CameraSpec(
         val cameraId: String,
         val size: CameraSizeOption,
         val sensorOrientation: Int,
@@ -44,9 +45,12 @@ class FrontCameraSession(
     )
 
     companion object {
-        private const val TAG = "FrontCameraSession"
+        private const val TAG = "PipCameraSession"
         private const val OPEN_TIMEOUT_MS = 4_000L
         private const val DEFAULT_CLOSE_TIMEOUT_MS = 500L
+        /** As long as an open may take, so a camera still opening is never left open under a new one. */
+        private const val OPENING_CLOSE_TIMEOUT_MS = OPEN_TIMEOUT_MS + 500L
+        private const val LATE_OPEN_GRACE_MS = 10_000L
 
         private val hardwareLock = Any()
 
@@ -61,13 +65,20 @@ class FrontCameraSession(
             }
         }
 
-        fun queryFrontSpec(context: Context): FrontCameraSpec? {
+        /** The first camera facing [facing] (on most phones the main one), or null. */
+        fun querySpec(context: Context, facing: CameraFacing): CameraSpec? {
             val mgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
                 ?: return null
+            val lensFacing = if (facing == CameraFacing.FRONT) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
             for (id in mgr.cameraIdList) {
                 val chars = mgr.getCameraCharacteristics(id)
-                if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT) {
-                    val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 270
+                if (chars.get(CameraCharacteristics.LENS_FACING) == lensFacing) {
+                    val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION)
+                        ?: if (facing == CameraFacing.FRONT) 270 else 90
                     val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     val rawSizes = map?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
                     val options = rawSizes.map { sz ->
@@ -86,7 +97,7 @@ class FrontCameraSession(
                     val fpsRange = selectFpsRange(chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))
                     val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
                     val supportsContinuousAf = afModes?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) == true
-                    return FrontCameraSpec(id, chosen, sensorOrientation, fpsRange, supportsContinuousAf)
+                    return CameraSpec(id, chosen, sensorOrientation, fpsRange, supportsContinuousAf)
                 }
             }
             return null
@@ -111,7 +122,7 @@ class FrontCameraSession(
         }
     }
 
-    private val thread = HandlerThread("BabaFrontCamera").apply { start() }
+    private val thread = HandlerThread("BabaPipCamera").apply { start() }
     val handler: Handler = Handler(thread.looper)
     private val timeoutHandler = Handler(Looper.getMainLooper())
     private val stateLock = Any()
@@ -125,6 +136,10 @@ class FrontCameraSession(
 
     @Volatile
     private var openingInFlight = false
+
+    /** close() was called on the device and onClosed() hasn't arrived yet. */
+    @Volatile
+    private var deviceClosing = false
 
     @Volatile
     private var sessionConfigured = false
@@ -141,7 +156,7 @@ class FrontCameraSession(
 
     private val openTimeoutRunnable = Runnable {
         if (!isClosed && !sessionConfigured) {
-            Log.w(TAG, "Front camera open timed out after ${OPEN_TIMEOUT_MS}ms")
+            Log.w(TAG, "Camera open timed out after ${OPEN_TIMEOUT_MS}ms")
             closeAndSignalError("Camera open timed out")
         }
     }
@@ -171,9 +186,9 @@ class FrontCameraSession(
         }
 
         val foundSpec = try {
-            queryFrontSpec(context)
+            querySpec(context, facing)
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to query front camera spec", e)
+            Log.w(TAG, "Unable to query camera spec", e)
             null
         }
         if (isClosed) {
@@ -181,7 +196,7 @@ class FrontCameraSession(
             return
         }
         if (foundSpec == null) {
-            closeAndSignalError("No front camera found")
+            closeAndSignalError("No ${facing.prefValue} camera found")
             return
         }
 
@@ -214,6 +229,7 @@ class FrontCameraSession(
 
                 override fun onDisconnected(camera: CameraDevice) {
                     openingInFlight = false
+                    if (cameraDevice === camera) cameraDevice = null
                     closeDeviceSafely(camera)
                     val shouldNotify: Boolean
                     synchronized(stateLock) {
@@ -228,23 +244,25 @@ class FrontCameraSession(
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     openingInFlight = false
+                    if (cameraDevice === camera) cameraDevice = null
                     closeDeviceSafely(camera)
                     closeAndSignalError("Camera device error ($error)")
                 }
 
                 override fun onClosed(camera: CameraDevice) {
                     openingInFlight = false
+                    deviceClosing = false
                     releaseSurfaceAndFinishClose()
                 }
             }, handler)
         } catch (e: Exception) {
             openingInFlight = false
-            Log.w(TAG, "Unable to open front camera", e)
+            Log.w(TAG, "Unable to open ${facing.prefValue} camera", e)
             closeAndSignalError(e.message ?: "Camera open error")
         }
     }
 
-    private fun createSession(device: CameraDevice, surf: Surface, activeSpec: FrontCameraSpec) {
+    private fun createSession(device: CameraDevice, surf: Surface, activeSpec: CameraSpec) {
         val stateCallback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
                 if (isClosed) {
@@ -274,7 +292,7 @@ class FrontCameraSession(
                     session.setRepeatingRequest(reqBuilder.build(), null, handler)
                     onOpened(activeSpec.size.width, activeSpec.size.height, activeSpec.sensorOrientation)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to start repeating front-camera request", e)
+                    Log.w(TAG, "Failed to start repeating ${facing.prefValue} camera request", e)
                     closeAndSignalError(e.message ?: "Camera repeating request failed")
                 }
             }
@@ -368,19 +386,25 @@ class FrontCameraSession(
         cameraDevice = null
         if (dev != null) {
             closeDeviceSafely(dev)
-        } else if (openingInFlight) {
-            // Leave looper alive so onOpened()/onError() can receive & close the HAL handle cleanly,
-            // with a bounded fallback in case the HAL never fires a callback.
-            handler.postDelayed({ releaseSurfaceAndFinishClose() }, DEFAULT_CLOSE_TIMEOUT_MS)
+            // Bounded, in case the HAL never reports onClosed(); harmless once it has.
+            handler.postDelayed({ releaseSurfaceAndFinishClose() }, OPENING_CLOSE_TIMEOUT_MS)
+        } else if (openingInFlight || deviceClosing) {
+            // Leave looper alive so onOpened()/onError()/onClosed() can receive & close the HAL
+            // handle cleanly (an error path may already have called close()), with a bounded
+            // fallback in case the HAL never fires a callback.
+            handler.postDelayed({ releaseSurfaceAndFinishClose() }, OPENING_CLOSE_TIMEOUT_MS)
         } else {
             releaseSurfaceAndFinishClose()
         }
     }
 
     private fun closeDeviceSafely(device: CameraDevice) {
+        // Closed only once onClosed() arrives; until then a new camera must not open.
+        deviceClosing = true
         try {
             device.close()
         } catch (_: Exception) {
+            deviceClosing = false
             releaseSurfaceAndFinishClose()
         }
     }
@@ -405,7 +429,13 @@ class FrontCameraSession(
             }
         }
         callback?.invoke()
-        thread.quitSafely()
+        if (openingInFlight) {
+            // A slow HAL may still deliver onOpened(); keep the looper so that callback can close
+            // the device instead of leaking it, then stop the thread.
+            handler.postDelayed({ thread.quitSafely() }, LATE_OPEN_GRACE_MS)
+        } else {
+            thread.quitSafely()
+        }
     }
 
     private fun closeAndSignalError(message: String) {

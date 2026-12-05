@@ -36,6 +36,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Android release signing key and passwords: never commit or push (see AGENTS.md)
+android/keys/
+
 # Agent tooling
 .agents/
 skills-lock.json

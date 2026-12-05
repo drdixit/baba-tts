@@ -398,9 +398,9 @@
                                     android:layout_height="wrap_content"
                                     android:orientation="vertical"
                                     android:paddingStart="12dp"
-                                    android:paddingTop="8dp"
+                                    android:paddingTop="2dp"
                                     android:paddingEnd="10dp"
-                                    android:paddingBottom="8dp">
+                                    android:paddingBottom="2dp">
 
                                     <LinearLayout
                                         android:layout_width="match_parent"
@@ -416,17 +416,18 @@
                                             android:layout_weight="1"
                                             android:text="@string/capture_yt_account_signed_out"
                                             android:textColor="@color/baba_text_primary"
-                                            android:textSize="12sp"
-                                            android:textStyle="bold" />
+                                            android:textSize="13sp" />
 
                                         <com.google.android.material.button.MaterialButton
                                             android:id="@+id/btn_capture_yt_switch"
                                             style="@style/Widget.Material3.Button.TextButton"
                                             android:layout_width="wrap_content"
                                             android:layout_height="wrap_content"
+                                            android:insetTop="0dp"
+                                            android:insetBottom="0dp"
                                             android:minHeight="48dp"
                                             android:paddingStart="12dp"
-                                            android:paddingEnd="12dp"
+                                            android:paddingEnd="4dp"
                                             android:text="@string/btn_yt_switch_channel"
                                             android:textColor="@color/baba_accent_text"
                                             android:textSize="12sp"
@@ -502,7 +503,7 @@
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
                                         android:hint="@string/label_capture_broadcast_title"
-                                        app:boxBackgroundColor="@color/baba_surface_subtle"
+                                        app:boxBackgroundColor="@color/baba_control_bg"
                                         app:boxCornerRadiusBottomEnd="12dp"
                                         app:boxCornerRadiusBottomStart="12dp"
                                         app:boxCornerRadiusTopEnd="12dp"
@@ -583,6 +584,7 @@
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btn_broadcast_category"
+                                        app:backgroundTint="@color/baba_control_bg"
                                         style="@style/Widget.Material3.Button.OutlinedButton"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
@@ -593,7 +595,7 @@
                                         android:insetBottom="0dp"
                                         android:maxLines="2"
                                         android:minHeight="48dp"
-                                        android:paddingStart="12dp"
+                                        android:paddingStart="16dp"
                                         android:paddingEnd="12dp"
                                         android:text="@string/label_broadcast_category"
                                         android:textColor="@color/baba_text_primary"
@@ -616,6 +618,7 @@
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btn_pick_broadcast"
+                                        app:backgroundTint="@color/baba_control_bg"
                                         style="@style/Widget.Material3.Button.OutlinedButton"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
@@ -626,7 +629,7 @@
                                         android:insetBottom="0dp"
                                         android:maxLines="2"
                                         android:minHeight="48dp"
-                                        android:paddingStart="12dp"
+                                        android:paddingStart="16dp"
                                         android:paddingEnd="12dp"
                                         android:text="@string/btn_pick_broadcast"
                                         android:textColor="@color/baba_text_primary"
@@ -656,7 +659,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
                                 android:hint="@string/label_capture_stream_key"
-                                app:boxBackgroundColor="@color/baba_surface_subtle"
+                                app:boxBackgroundColor="@color/baba_control_bg"
                                 app:boxCornerRadiusBottomEnd="12dp"
                                 app:boxCornerRadiusBottomStart="12dp"
                                 app:boxCornerRadiusTopEnd="12dp"
@@ -686,6 +689,8 @@
                                 style="@style/Widget.Material3.Button.TextButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
                                 android:minHeight="48dp"
                                 android:paddingStart="0dp"
                                 android:paddingEnd="12dp"
@@ -693,6 +698,12 @@
                                 android:textColor="@color/baba_accent_text"
                                 android:textSize="12sp"
                                 android:visibility="visible" />
+
+                            <View
+                                android:layout_width="match_parent"
+                                android:layout_height="1dp"
+                                android:layout_marginTop="12dp"
+                                android:background="@color/baba_divider" />
 
                             <LinearLayout
                                 android:layout_width="match_parent"
@@ -782,11 +793,10 @@
                                         android:layout_height="wrap_content"
                                         android:layout_marginTop="2dp"
                                         android:ellipsize="end"
-                                        android:fontFamily="@font/font_jetbrains_mono"
-                                        android:fontFeatureSettings="tnum"
+                                        android:fontFamily="@font/font_baba_ui"
                                         android:maxLines="2"
                                         android:textColor="@color/baba_text_secondary"
-                                        android:textSize="11sp"
+                                        android:textSize="12sp"
                                         tools:text="Vertical · 720p · Auto 3M · Fit" />
                                 </LinearLayout>
 
@@ -1071,9 +1081,9 @@
                             android:textColor="@color/baba_ink"
                             android:textSize="15sp"
                             android:textStyle="bold"
-                            app:backgroundTint="@color/baba_brand_cyan"
+                            app:backgroundTint="@color/baba_cta"
                             app:cornerRadius="12dp"
-                            app:strokeColor="@color/baba_ink"
+                            app:strokeColor="@color/baba_cta_stroke"
                             app:strokeWidth="1.5dp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
@@ -1089,8 +1099,8 @@
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
                         android:paddingHorizontal="16dp"
-                        android:paddingTop="8dp"
-                        android:paddingBottom="8dp">
+                        android:paddingTop="10dp"
+                        android:paddingBottom="4dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -1102,7 +1112,6 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:paddingVertical="8dp"
                                 android:text="@string/label_read_chat"
                                 android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
 
@@ -1135,7 +1144,6 @@
                             android:id="@+id/text_yt_status"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginBottom="4dp"
                             android:text="@string/youtube_status_off"
                             android:textColor="@color/baba_text_secondary"
                             android:textSize="12sp" />
@@ -1146,6 +1154,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
                             android:minHeight="48dp"
                             android:text="@string/btn_start_overlay"
                             android:textColor="@color/baba_accent_text"
@@ -1162,6 +1172,8 @@
                             style="@style/Widget.Material3.Button.TextButton"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
                             android:minHeight="48dp"
                             android:paddingStart="0dp"
                             android:paddingEnd="12dp"
@@ -1183,7 +1195,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
                                 android:hint="@string/label_yt_channel"
-                                app:boxBackgroundColor="@color/baba_surface_subtle"
+                                app:boxBackgroundColor="@color/baba_control_bg"
                                 app:boxCornerRadiusBottomEnd="12dp"
                                 app:boxCornerRadiusBottomStart="12dp"
                                 app:boxCornerRadiusTopEnd="12dp"
@@ -1258,7 +1270,9 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:minHeight="48dp"
+                                android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minHeight="48dp"
                                 android:text="@string/btn_apply_youtube"
                                 android:textColor="@color/baba_accent_text"
                                 android:textSize="13sp"
@@ -1340,7 +1354,7 @@
                                         android:layout_marginTop="1dp"
                                         android:text="@string/helper_capture_mic"
                                         android:textColor="@color/baba_text_secondary"
-                                        android:textSize="11sp" />
+                                        android:textSize="12sp" />
                                 </LinearLayout>
 
                                 <com.google.android.material.materialswitch.MaterialSwitch
@@ -1401,12 +1415,12 @@
                                     android:value="100"
                                     android:valueFrom="0"
                                     android:valueTo="200"
-                                    app:haloColor="#3300A2E8"
+                                    app:haloColor="@color/baba_slider_halo"
                                     app:labelBehavior="gone"
-                                    app:thumbColor="@color/baba_brand_cyan"
+                                    app:thumbColor="@color/baba_primary"
                                     app:thumbHeight="20dp"
                                     app:thumbRadius="10dp"
-                                    app:thumbStrokeColor="@color/baba_ink"
+                                    app:thumbStrokeColor="@color/baba_thumb_stroke"
                                     app:thumbStrokeWidth="1.5dp"
                                     app:thumbTrackGapSize="0dp"
                                     app:thumbWidth="20dp"
@@ -1556,12 +1570,12 @@
                                     android:value="100"
                                     android:valueFrom="0"
                                     android:valueTo="100"
-                                    app:haloColor="#3300A2E8"
+                                    app:haloColor="@color/baba_slider_halo"
                                     app:labelBehavior="gone"
-                                    app:thumbColor="@color/baba_brand_cyan"
+                                    app:thumbColor="@color/baba_primary"
                                     app:thumbHeight="20dp"
                                     app:thumbRadius="10dp"
-                                    app:thumbStrokeColor="@color/baba_ink"
+                                    app:thumbStrokeColor="@color/baba_thumb_stroke"
                                     app:thumbStrokeWidth="1.5dp"
                                     app:thumbTrackGapSize="0dp"
                                     app:thumbWidth="20dp"
@@ -1576,7 +1590,7 @@
                                     android:layout_height="wrap_content"
                                     android:text="@string/helper_capture_stream_tts_volume"
                                     android:textColor="@color/baba_text_secondary"
-                                    android:textSize="11sp" />
+                                    android:textSize="12sp" />
                             </LinearLayout>
                         </com.google.android.material.card.MaterialCardView>
 
@@ -1588,15 +1602,13 @@
                             android:background="@drawable/bg_mic_controls"
                             android:orientation="vertical"
                             android:paddingHorizontal="12dp"
-                            android:paddingVertical="4dp">
+                            android:paddingVertical="10dp">
 
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="4dp"
-                                android:paddingBottom="4dp">
+                                android:orientation="horizontal">
 
                                 <LinearLayout
                                     android:layout_width="0dp"
@@ -1619,7 +1631,7 @@
                                         android:layout_marginTop="1dp"
                                         android:text="@string/helper_capture_ducking"
                                         android:textColor="@color/baba_text_secondary"
-                                        android:textSize="11sp" />
+                                        android:textSize="12sp" />
                                 </LinearLayout>
 
                                 <com.google.android.material.materialswitch.MaterialSwitch
@@ -1674,7 +1686,7 @@
                                     android:layout_marginTop="1dp"
                                     android:text="@string/helper_capture_camera_off"
                                     android:textColor="@color/baba_text_secondary"
-                                    android:textSize="11sp" />
+                                    android:textSize="12sp" />
                             </LinearLayout>
 
                             <com.google.android.material.materialswitch.MaterialSwitch
@@ -1698,9 +1710,64 @@
                             <View
                                 android:layout_width="match_parent"
                                 android:layout_height="1dp"
-                                android:layout_marginTop="6dp"
-                                android:layout_marginBottom="10dp"
+                                android:layout_marginTop="12dp"
+                                android:layout_marginBottom="12dp"
                                 android:background="@color/baba_divider" />
+
+                            <LinearLayout
+                                android:id="@+id/camera_facing_row"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="12dp"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/label_camera_facing"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButtonToggleGroup
+                                    android:id="@+id/toggle_camera_facing"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:saveEnabled="false"
+                                    app:checkedButton="@id/btn_camera_front"
+                                    app:selectionRequired="true"
+                                    app:singleSelection="true">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_camera_front"
+                                        style="@style/Widget.BabaTTS.SegmentedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:saveEnabled="false"
+                                        android:text="@string/camera_facing_front" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_camera_back"
+                                        style="@style/Widget.BabaTTS.SegmentedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:saveEnabled="false"
+                                        android:text="@string/camera_facing_back" />
+                                </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                                <TextView
+                                    android:id="@+id/text_camera_back_note"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:text="@string/helper_camera_back_not_mirrored"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="12sp"
+                                    android:visibility="gone" />
+                            </LinearLayout>
 
                             <LinearLayout
                                 android:layout_width="match_parent"
@@ -1721,10 +1788,11 @@
                                     android:id="@+id/text_camera_position_value"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:fontFamily="@font/font_jetbrains_mono"
-                                    android:fontFeatureSettings="tnum"
-                                    android:textColor="@color/baba_primary"
-                                    android:textSize="11sp"
+                                    android:ellipsize="end"
+                                    android:fontFamily="@font/font_baba_ui"
+                                    android:maxLines="1"
+                                    android:textColor="@color/baba_accent_text"
+                                    android:textSize="12sp"
                                     android:textStyle="bold"
                                     tools:text="Top Right · Medium" />
                             </LinearLayout>
@@ -1742,7 +1810,7 @@
                                 android:layout_marginTop="4dp"
                                 android:text="@string/helper_camera_position_drag"
                                 android:textColor="@color/baba_text_muted"
-                                android:textSize="11sp" />
+                                android:textSize="12sp" />
 
                             <com.google.android.material.button.MaterialButtonToggleGroup
                                 android:id="@+id/toggle_camera_corner"
@@ -1760,8 +1828,10 @@
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
                                     android:contentDescription="@string/cd_camera_corner_tl"
+                                    android:autoSizeTextType="none"
                                     android:saveEnabled="false"
-                                    android:text="@string/camera_corner_tl" />
+                                    android:text="@string/camera_corner_tl"
+                                    android:textSize="18sp" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_camera_corner_tr"
@@ -1770,8 +1840,10 @@
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
                                     android:contentDescription="@string/cd_camera_corner_tr"
+                                    android:autoSizeTextType="none"
                                     android:saveEnabled="false"
-                                    android:text="@string/camera_corner_tr" />
+                                    android:text="@string/camera_corner_tr"
+                                    android:textSize="18sp" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_camera_corner_bl"
@@ -1780,8 +1852,10 @@
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
                                     android:contentDescription="@string/cd_camera_corner_bl"
+                                    android:autoSizeTextType="none"
                                     android:saveEnabled="false"
-                                    android:text="@string/camera_corner_bl" />
+                                    android:text="@string/camera_corner_bl"
+                                    android:textSize="18sp" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_camera_corner_br"
@@ -1790,8 +1864,10 @@
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
                                     android:contentDescription="@string/cd_camera_corner_br"
+                                    android:autoSizeTextType="none"
                                     android:saveEnabled="false"
-                                    android:text="@string/camera_corner_br" />
+                                    android:text="@string/camera_corner_br"
+                                    android:textSize="18sp" />
                             </com.google.android.material.button.MaterialButtonToggleGroup>
 
                             <TextView
@@ -1865,6 +1941,7 @@
                             </com.google.android.material.button.MaterialButtonToggleGroup>
 
                             <LinearLayout
+                                android:id="@+id/camera_mirror_row"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="8dp"
@@ -1892,7 +1969,7 @@
                                         android:layout_marginTop="1dp"
                                         android:text="@string/helper_camera_mirror"
                                         android:textColor="@color/baba_text_secondary"
-                                        android:textSize="11sp" />
+                                        android:textSize="12sp" />
                                 </LinearLayout>
 
                                 <com.google.android.material.materialswitch.MaterialSwitch
@@ -1904,6 +1981,7 @@
                                     android:minHeight="48dp"
                                     android:saveEnabled="false" />
                             </LinearLayout>
+
                         </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
@@ -2066,10 +2144,12 @@
                                         style="@style/Widget.Material3.Button.TextButton"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:insetTop="0dp"
+                                        android:insetBottom="0dp"
                                         android:minHeight="48dp"
                                         android:minWidth="0dp"
                                         android:paddingStart="10dp"
-                                        android:paddingEnd="4dp"
+                                        android:paddingEnd="0dp"
                                         android:text="@string/btn_select_all_voices"
                                         android:textColor="@color/baba_accent_text"
                                         android:textSize="12sp" />
@@ -2199,6 +2279,7 @@
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_single_voice"
+                                        app:backgroundTint="@color/baba_control_bg"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
@@ -2209,7 +2290,7 @@
                                     android:insetBottom="0dp"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:paddingStart="12dp"
+                                    android:paddingStart="16dp"
                                     android:paddingEnd="12dp"
                                     android:textColor="@color/baba_text_primary"
                                     android:textSize="13sp"
@@ -2251,10 +2332,12 @@
                                     style="@style/Widget.Material3.Button.TextButton"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
                                     android:minHeight="48dp"
                                     android:minWidth="0dp"
                                     android:paddingStart="10dp"
-                                    android:paddingEnd="4dp"
+                                    android:paddingEnd="0dp"
                                     android:text="@string/btn_configure_azure"
                                     android:textColor="@color/baba_accent_text"
                                     android:textSize="12sp" />
@@ -2274,7 +2357,7 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:hint="@string/label_azure_region"
-                                    app:boxBackgroundColor="@color/baba_surface_subtle"
+                                    app:boxBackgroundColor="@color/baba_control_bg"
                                     app:boxCornerRadiusBottomEnd="12dp"
                                     app:boxCornerRadiusBottomStart="12dp"
                                     app:boxCornerRadiusTopEnd="12dp"
@@ -2299,7 +2382,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="8dp"
                                     android:hint="@string/label_azure_voice"
-                                    app:boxBackgroundColor="@color/baba_surface_subtle"
+                                    app:boxBackgroundColor="@color/baba_control_bg"
                                     app:boxCornerRadiusBottomEnd="12dp"
                                     app:boxCornerRadiusBottomStart="12dp"
                                     app:boxCornerRadiusTopEnd="12dp"
@@ -2327,7 +2410,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="8dp"
                                     android:hint="@string/label_azure_key"
-                                    app:boxBackgroundColor="@color/baba_surface_subtle"
+                                    app:boxBackgroundColor="@color/baba_control_bg"
                                     app:boxCornerRadiusBottomEnd="12dp"
                                     app:boxCornerRadiusBottomStart="12dp"
                                     app:boxCornerRadiusTopEnd="12dp"
@@ -2355,6 +2438,8 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="10dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
                                     android:minHeight="48dp"
                                     android:text="@string/btn_save_config"
                                     android:textColor="@color/baba_accent_text"
@@ -2387,8 +2472,8 @@
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
                                     android:text="@string/label_system_tts_lang"
-                                    android:textColor="@color/baba_text_primary"
-                                    android:textSize="13sp"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="12sp"
                                     android:textStyle="bold" />
 
                                 <com.google.android.material.button.MaterialButton
@@ -2396,10 +2481,12 @@
                                     style="@style/Widget.Material3.Button.TextButton"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
                                     android:minHeight="48dp"
                                     android:minWidth="0dp"
                                     android:paddingStart="10dp"
-                                    android:paddingEnd="4dp"
+                                    android:paddingEnd="0dp"
                                     android:text="@string/btn_install_tts_voices"
                                     android:textColor="@color/baba_accent_text"
                                     android:textSize="12sp" />
@@ -2463,7 +2550,7 @@
                                     app:cardBackgroundColor="@color/baba_surface_subtle"
                                     app:cardCornerRadius="12dp"
                                     app:cardElevation="0dp"
-                                    app:strokeColor="@color/baba_outline_input"
+                                    app:strokeColor="@color/baba_control_stroke"
                                     app:strokeWidth="1dp">
 
                                     <LinearLayout
@@ -2512,7 +2599,7 @@
                                     app:cardBackgroundColor="@color/baba_surface_subtle"
                                     app:cardCornerRadius="12dp"
                                     app:cardElevation="0dp"
-                                    app:strokeColor="@color/baba_outline_input"
+                                    app:strokeColor="@color/baba_control_stroke"
                                     app:strokeWidth="1dp">
 
                                     <LinearLayout
@@ -2553,7 +2640,7 @@
                                     app:cardBackgroundColor="@color/baba_surface_subtle"
                                     app:cardCornerRadius="12dp"
                                     app:cardElevation="0dp"
-                                    app:strokeColor="@color/baba_outline_input"
+                                    app:strokeColor="@color/baba_control_stroke"
                                     app:strokeWidth="1dp">
 
                                     <LinearLayout
@@ -2638,9 +2725,9 @@
                                 android:text="@string/btn_sim_greeting"
                                 android:textColor="@color/baba_text_primary"
                                 android:textSize="12sp"
-                                app:chipBackgroundColor="@color/baba_surface_subtle"
+                                app:chipBackgroundColor="@color/baba_control_bg"
                                 app:chipCornerRadius="10dp"
-                                app:chipStrokeColor="@color/baba_outline_input"
+                                app:chipStrokeColor="@color/baba_control_stroke"
                                 app:chipStrokeWidth="1dp" />
 
                             <com.google.android.material.chip.Chip
@@ -2652,9 +2739,9 @@
                                 android:text="@string/btn_sim_long"
                                 android:textColor="@color/baba_text_primary"
                                 android:textSize="12sp"
-                                app:chipBackgroundColor="@color/baba_surface_subtle"
+                                app:chipBackgroundColor="@color/baba_control_bg"
                                 app:chipCornerRadius="10dp"
-                                app:chipStrokeColor="@color/baba_outline_input"
+                                app:chipStrokeColor="@color/baba_control_stroke"
                                 app:chipStrokeWidth="1dp" />
 
                             <com.google.android.material.chip.Chip
@@ -2666,9 +2753,9 @@
                                 android:text="@string/btn_sim_burst"
                                 android:textColor="@color/baba_text_primary"
                                 android:textSize="12sp"
-                                app:chipBackgroundColor="@color/baba_surface_subtle"
+                                app:chipBackgroundColor="@color/baba_control_bg"
                                 app:chipCornerRadius="10dp"
-                                app:chipStrokeColor="@color/baba_outline_input"
+                                app:chipStrokeColor="@color/baba_control_stroke"
                                 app:chipStrokeWidth="1dp" />
                         </com.google.android.material.chip.ChipGroup>
 
@@ -2687,7 +2774,7 @@
                                 android:layout_marginEnd="8dp"
                                 android:layout_weight="1"
                                 app:hintEnabled="false"
-                                app:boxBackgroundColor="@color/baba_surface_subtle"
+                                app:boxBackgroundColor="@color/baba_control_bg"
                                 app:boxCornerRadiusBottomEnd="12dp"
                                 app:boxCornerRadiusBottomStart="12dp"
                                 app:boxCornerRadiusTopEnd="12dp"
@@ -2713,6 +2800,8 @@
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
                                 android:minHeight="48dp"
                                 android:minWidth="0dp"
                                 android:paddingStart="16dp"
@@ -2796,6 +2885,8 @@
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
                                 android:minHeight="48dp"
                                 android:minWidth="0dp"
                                 android:paddingStart="14dp"
@@ -3156,7 +3247,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         app:cardBackgroundColor="@color/baba_card"
-                        app:cardCornerRadius="12dp"
+                        app:cardCornerRadius="16dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/baba_card_border"
                         app:strokeWidth="1dp">
