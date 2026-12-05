@@ -143,4 +143,38 @@ class UpdateCheckTest {
             }
         }
     }
+
+    @Test
+    fun parsesGithubLinkNextHeaderSafely() {
+        val repoNext = "https://api.github.com/repos/${UpdateCheck.REPO}/releases?per_page=100&page=2"
+        val idNext = "https://api.github.com/repositories/123456/releases?per_page=100&page=2"
+        assertEquals(repoNext, UpdateCheck.nextPageUrl("""<$repoNext>; rel="next", <https://api.github.com/other>; rel="last""""))
+        assertEquals(idNext, UpdateCheck.nextPageUrl("""<$idNext>; rel="next""""))
+        assertNull(UpdateCheck.nextPageUrl("""<https://evil.example/releases?page=2>; rel="next""""))
+        assertNull(UpdateCheck.nextPageUrl("""<https://api.github.com/repos/${UpdateCheck.REPO}/releases/123>; rel="next""""))
+        assertNull(UpdateCheck.nextPageUrl("""<$repoNext>; rel="prev""""))
+    }
+
+    @Test
+    fun findUpdateFollowsPaginationToFindAndroidRelease() {
+        MockWebServer().use { server ->
+            val page1Url = server.url("/repos/${UpdateCheck.REPO}/releases?per_page=100").toString()
+            val page2Url = server.url("/repos/${UpdateCheck.REPO}/releases?per_page=100&page=2").toString()
+            val allowedPrefix = server.url("/repos/${UpdateCheck.REPO}/releases").toString()
+
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Link", """<$page2Url>; rel="next"""")
+                    .setBody(json(release("v0.9.0-beta")))
+            )
+            server.enqueue(
+                MockResponse()
+                    .setBody(json(release("android-v0.0.8-beta")))
+            )
+
+            val found = AppUpdater().findUpdate("0.0.7-beta", page1Url, allowedPrefix)!!
+            assertEquals("0.0.8-beta", found.version)
+            assertEquals(2, server.requestCount)
+        }
+    }
 }

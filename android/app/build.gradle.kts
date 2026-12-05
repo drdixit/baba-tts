@@ -33,8 +33,8 @@ android {
         applicationId = "com.babatts.overlay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.0.7-beta"
+        versionCode = 8
+        versionName = "0.0.8-beta"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

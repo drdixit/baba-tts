@@ -1049,12 +1049,29 @@ class ScreenCaptureService : Service() {
         frontCameraSession = null
         if (session != null) {
             if (waitForClose) {
-                session.closeAndWait()
+                val closedInTime = session.closeAndWait()
                 if (filter != null) {
                     try {
                         genericStream?.getGlInterface()?.removeFilter(filter)
                     } catch (e: Exception) {
                         Log.w(TAG, "Error removing camera PiP filter", e)
+                    }
+                }
+                if (!closedInTime) {
+                    // Track slow HAL teardown so stopSelfIfIdle() waits for onClosed() or fallback timeout.
+                    cameraClosesInFlight++
+                    var finished = false
+                    val finish = Runnable {
+                        if (finished) return@Runnable
+                        finished = true
+                        onCameraCloseFinished()
+                    }
+                    cameraCloseHandler.postDelayed(finish, CAMERA_CLOSE_FALLBACK_MS)
+                    session.closeAsync {
+                        cameraCloseHandler.post {
+                            cameraCloseHandler.removeCallbacks(finish)
+                            finish.run()
+                        }
                     }
                 }
             } else {

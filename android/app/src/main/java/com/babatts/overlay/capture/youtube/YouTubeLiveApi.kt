@@ -307,35 +307,51 @@ class YouTubeLiveApi(
         listBroadcasts(accessToken, "id", broadcastId).firstOrNull { it.id == broadcastId }
 
     private fun listBroadcasts(accessToken: String, filter: String, value: String): List<YouTubeBroadcastInfo> {
-        val url = "$normalizedBaseUrl/liveBroadcasts".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet,status,contentDetails")
-            .addQueryParameter(filter, value)
-            .apply { if (filter != "id") addQueryParameter("maxResults", "50") }
-            .build()
-        val json = executeJson(
-            Request.Builder().url(url).header("Authorization", "Bearer $accessToken").get().build()
-        )
-        val items = json.optJSONArray("items") ?: return emptyList()
-        return (0 until items.length()).mapNotNull { i ->
-            val item = items.optJSONObject(i) ?: return@mapNotNull null
-            val id = item.optString("id", "").trim()
-            if (id.isEmpty()) return@mapNotNull null
-            val snippet = item.optJSONObject("snippet")
-            val status = item.optJSONObject("status")
-            val details = item.optJSONObject("contentDetails")
-            YouTubeBroadcastInfo(
-                id = id,
-                title = snippet?.optString("title", "").orEmpty().ifBlank { id },
-                privacy = status?.optString("privacyStatus", "").orEmpty(),
-                lifeCycleStatus = status?.optString("lifeCycleStatus", "").orEmpty(),
-                scheduledStartTime = snippet?.optString("scheduledStartTime", "").orEmpty(),
-                boundStreamId = details?.takeUnless { it.isNull("boundStreamId") }
-                    ?.optString("boundStreamId", "").orEmpty(),
-                enableAutoStart = details?.optBoolean("enableAutoStart", false) ?: false,
-                monitorStreamEnabled = details?.optJSONObject("monitorStream")
-                    ?.optBoolean("enableMonitorStream", false) ?: false
+        val result = ArrayList<YouTubeBroadcastInfo>()
+        var pageToken: String? = null
+        val seenTokens = HashSet<String>()
+        for (page in 0 until 5) {
+            val url = "$normalizedBaseUrl/liveBroadcasts".toHttpUrl().newBuilder()
+                .addQueryParameter("part", "snippet,status,contentDetails")
+                .addQueryParameter(filter, value)
+                .apply {
+                    if (filter != "id") addQueryParameter("maxResults", "50")
+                    if (!pageToken.isNullOrEmpty()) addQueryParameter("pageToken", pageToken)
+                }
+                .build()
+            val json = executeJson(
+                Request.Builder().url(url).header("Authorization", "Bearer $accessToken").get().build()
             )
+            val items = json.optJSONArray("items") ?: break
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val id = item.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                val snippet = item.optJSONObject("snippet")
+                val status = item.optJSONObject("status")
+                val details = item.optJSONObject("contentDetails")
+                result += YouTubeBroadcastInfo(
+                    id = id,
+                    title = snippet?.optString("title", "").orEmpty().ifBlank { id },
+                    privacy = status?.optString("privacyStatus", "").orEmpty(),
+                    lifeCycleStatus = status?.optString("lifeCycleStatus", "").orEmpty(),
+                    scheduledStartTime = snippet?.optString("scheduledStartTime", "").orEmpty(),
+                    boundStreamId = details?.takeUnless { it.isNull("boundStreamId") }
+                        ?.optString("boundStreamId", "").orEmpty(),
+                    enableAutoStart = details?.optBoolean("enableAutoStart", false) ?: false,
+                    monitorStreamEnabled = details?.optJSONObject("monitorStream")
+                        ?.optBoolean("enableMonitorStream", false) ?: false
+                )
+            }
+            if (filter == "id") break
+            val next = json.takeUnless { it.isNull("nextPageToken") }
+                ?.optString("nextPageToken", "")
+                .orEmpty()
+                .trim()
+            if (next.isEmpty() || !seenTokens.add(next)) break
+            pageToken = next
         }
+        return result
     }
 
     /**

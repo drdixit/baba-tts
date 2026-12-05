@@ -177,29 +177,18 @@ class CameraPositionStageView @JvmOverloads constructor(
         val top = paddingTop + (availH - stageH) / 2f
         stageRect.set(left, top, left + stageW, top + stageH)
 
-        val safeW = stageW.coerceAtLeast(16f)
-        val safeH = stageH.coerceAtLeast(16f)
-        val shortEdge = minOf(safeW, safeH)
-        var pipW = (shortEdge * pipSize.shortEdgeFraction).coerceAtLeast(16f)
-        var pipH = pipW / CaptureConfig.CAMERA_PIP_ASPECT_W_OVER_H
-        val maxPipH = safeH * 0.8f
-        if (pipH > maxPipH) {
-            pipH = maxPipH
-            pipW = pipH * CaptureConfig.CAMERA_PIP_ASPECT_W_OVER_H
-        }
-        val widthNorm = (pipW / safeW).coerceIn(0.05f, 0.9f)
-        val heightNorm = (pipH / safeH).coerceIn(0.05f, 0.9f)
-        val marginX = (shortEdge * CaptureConfig.CAMERA_PIP_MARGIN_FRACTION / safeW).coerceIn(0f, (1f - widthNorm) / 2f)
-        val marginY = (shortEdge * CaptureConfig.CAMERA_PIP_MARGIN_FRACTION / safeH).coerceIn(0f, (1f - heightNorm) / 2f)
-        val spanX = (1f - widthNorm - 2f * marginX).coerceAtLeast(0f)
-        val spanY = (1f - heightNorm - 2f * marginY).coerceAtLeast(0f)
-        val leftNorm = marginX + posX.coerceIn(0f, 1f) * spanX
-        val topNorm = marginY + posY.coerceIn(0f, 1f) * spanY
+        val pip = CaptureConfig.computeCameraPipRect(
+            frameWidth = stageW.roundToInt().coerceAtLeast(16),
+            frameHeight = stageH.roundToInt().coerceAtLeast(16),
+            size = pipSize,
+            posX = posX,
+            posY = posY
+        )
         pipRect.set(
-            stageRect.left + leftNorm * stageW,
-            stageRect.top + topNorm * stageH,
-            stageRect.left + (leftNorm + widthNorm) * stageW,
-            stageRect.top + (topNorm + heightNorm) * stageH
+            stageRect.left + pip.leftNorm * stageW,
+            stageRect.top + pip.topNorm * stageH,
+            stageRect.left + (pip.leftNorm + pip.widthNorm) * stageW,
+            stageRect.top + (pip.topNorm + pip.heightNorm) * stageH
         )
     }
 

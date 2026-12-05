@@ -154,10 +154,21 @@ class PipCameraSession(
     private var closeFinished = false
     private var onClosedCallback: (() -> Unit)? = null
 
-    private val openTimeoutRunnable = Runnable {
-        if (!isClosed && !sessionConfigured) {
+    private val openTimeoutRunnable: Runnable = Runnable {
+        val shouldNotify = synchronized(stateLock) {
+            if (isClosed || sessionConfigured) {
+                false
+            } else {
+                isClosed = true
+                true
+            }
+        }
+        if (shouldNotify) {
             Log.w(TAG, "Camera open timed out after ${OPEN_TIMEOUT_MS}ms")
-            closeAndSignalError("Camera open timed out")
+            if (!handler.post { performCloseInternal() }) {
+                releaseSurfaceAndFinishClose()
+            }
+            onError("Camera open timed out")
         }
     }
 
@@ -165,10 +176,8 @@ class PipCameraSession(
     fun start(surfaceTexture: SurfaceTexture) {
         if (isClosed) return
         startPosted = true
-        timeoutHandler.postDelayed(openTimeoutRunnable, OPEN_TIMEOUT_MS)
 
         if (!handler.post { startOnCameraThread(surfaceTexture) }) {
-            timeoutHandler.removeCallbacks(openTimeoutRunnable)
             closeAndSignalError("Camera thread unavailable")
         }
     }
@@ -179,8 +188,16 @@ class PipCameraSession(
             releaseSurfaceAndFinishClose()
             return
         }
-        awaitPendingClose(DEFAULT_CLOSE_TIMEOUT_MS)
-        if (isClosed) {
+        awaitPendingClose(OPENING_CLOSE_TIMEOUT_MS)
+        val shouldStart = synchronized(stateLock) {
+            if (isClosed) {
+                false
+            } else {
+                timeoutHandler.postDelayed(openTimeoutRunnable, OPEN_TIMEOUT_MS)
+                true
+            }
+        }
+        if (!shouldStart) {
             releaseSurfaceAndFinishClose()
             return
         }
@@ -265,15 +282,22 @@ class PipCameraSession(
     private fun createSession(device: CameraDevice, surf: Surface, activeSpec: CameraSpec) {
         val stateCallback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
-                if (isClosed) {
+                val closedBeforeConfig = synchronized(stateLock) {
+                    if (isClosed) {
+                        true
+                    } else {
+                        captureSession = session
+                        sessionConfigured = true
+                        false
+                    }
+                }
+                if (closedBeforeConfig) {
                     try {
                         session.close()
                     } catch (_: Exception) {
                     }
                     return
                 }
-                captureSession = session
-                sessionConfigured = true
                 timeoutHandler.removeCallbacks(openTimeoutRunnable)
                 try {
                     val reqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
@@ -340,7 +364,7 @@ class PipCameraSession(
         }
     }
 
-    fun closeAndWait(timeoutMs: Long = DEFAULT_CLOSE_TIMEOUT_MS) {
+    fun closeAndWait(timeoutMs: Long = DEFAULT_CLOSE_TIMEOUT_MS): Boolean {
         val alreadyDone: Boolean
         synchronized(stateLock) {
             isClosed = true
@@ -348,25 +372,28 @@ class PipCameraSession(
         }
         timeoutHandler.removeCallbacks(openTimeoutRunnable)
         if (alreadyDone) {
-            return
+            return true
         }
         if (!startPosted && cameraDevice == null && captureSession == null) {
             if (!handler.post { releaseSurfaceAndFinishClose() }) {
                 releaseSurfaceAndFinishClose()
-            } else {
-                try {
-                    closeLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
-                } catch (_: InterruptedException) {
-                }
+                return true
             }
-            return
-        }
-        if (handler.post { performCloseInternal() }) {
-            try {
+            return try {
                 closeLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
+                closeLatch.count == 0L
             }
         }
+        if (handler.post { performCloseInternal() }) {
+            return try {
+                closeLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                closeLatch.count == 0L
+            }
+        }
+        releaseSurfaceAndFinishClose()
+        return true
     }
 
     private fun performCloseInternal() {

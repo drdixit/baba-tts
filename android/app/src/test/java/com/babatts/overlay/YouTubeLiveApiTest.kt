@@ -567,4 +567,20 @@ class YouTubeLiveApiTest {
         assertEquals("hi", snippet.getString("defaultLanguage"))
         assertFalse(snippet.has("channelId"))
     }
+
+    @Test
+    fun listOpenBroadcastsFollowsNextPageToken() {
+        enqueueItems()
+        enqueue(
+            """{"nextPageToken":"tok2","items":[${broadcastJson("b1", "ready", "s1")}]}"""
+        )
+        enqueueItems(broadcastJson("b2", "ready", "s2"))
+
+        val found = api.listOpenBroadcasts("tok")
+        assertEquals(listOf("b1", "b2"), found.map { it.id })
+        server.takeRequest()
+        server.takeRequest()
+        val pagedReq = server.takeRequest()
+        assertTrue(pagedReq.path.orEmpty().contains("pageToken=tok2"))
+    }
 }

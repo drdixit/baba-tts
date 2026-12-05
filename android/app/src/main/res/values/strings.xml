@@ -288,7 +288,6 @@
     <string name="capture_hint_record">Saves to your phone. Nobody else sees it.</string>
     <string name="capture_hint_live">Viewers on YouTube see your screen.</string>
     <string name="capture_hint_live_key">Sends your screen to a stream key.</string>
-    <string name="capture_saving_copy">Also saving a copy on phone.</string>
     <string name="btn_start_recording">Start recording</string>
     <string name="btn_stop_recording">Stop recording</string>
     <string name="btn_go_live">Go Live on YouTube</string>
@@ -315,7 +314,6 @@
     <string name="broadcast_state_upcoming">Upcoming</string>
     <string name="existing_broadcast_note">Title, privacy and category stay as set on YouTube.</string>
     <string name="existing_broadcast_shared">Shares its stream key with: %1$s. YouTube may start that one too.</string>
-    <string name="broadcast_choose_first">Choose a broadcast first.</string>
     <string name="label_save_copy">Also save a copy on phone</string>
     <string name="helper_save_copy">Records the stream to Movies/BabaTTS.</string>
     <string name="btn_use_stream_key">Use a stream key instead</string>

@@ -19,7 +19,7 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /** An update step failed; [messageRes] says why in words the user understands. */
-class UpdateException(@StringRes val messageRes: Int, cause: Throwable? = null) : Exception(cause)
+class UpdateException(@get:StringRes val messageRes: Int, cause: Throwable? = null) : Exception(cause)
 
 /**
  * Checks GitHub for a newer release, downloads it, proves it is ours and hands it to Android's
@@ -40,13 +40,34 @@ class AppUpdater(
     }
 
     /** The newest release newer than [currentVersion], or null when up to date. */
-    fun findUpdate(currentVersion: String): ReleaseInfo? {
-        val json = fetchText(UpdateCheck.RELEASES_URL, 2L * 1024 * 1024, R.string.update_error_check)
-        return try {
-            UpdateCheck.newestRelease(json, currentVersion)
-        } catch (e: org.json.JSONException) {
-            throw UpdateException(R.string.update_error_check, e)
+    fun findUpdate(currentVersion: String): ReleaseInfo? =
+        findUpdate(currentVersion, UpdateCheck.RELEASES_URL, allowedNextPrefix = null)
+
+    internal fun findUpdate(
+        currentVersion: String,
+        initialUrl: String,
+        allowedNextPrefix: String? = null
+    ): ReleaseInfo? {
+        var nextUrl: String? = initialUrl
+        var best: ReleaseInfo? = null
+        val visited = HashSet<String>()
+        for (page in 0 until UpdateCheck.MAX_RELEASE_PAGES) {
+            val url = nextUrl ?: break
+            if (!visited.add(url)) break
+            val (json, linkHeader) = fetchTextWithLink(url, 2L * 1024 * 1024, R.string.update_error_check)
+            val candidate = try {
+                UpdateCheck.newestRelease(json, currentVersion)
+            } catch (e: org.json.JSONException) {
+                throw UpdateException(R.string.update_error_check, e)
+            }
+            best = UpdateCheck.pickNewer(best, candidate)
+            nextUrl = if (allowedNextPrefix != null) {
+                UpdateCheck.nextPageUrl(linkHeader, allowedNextPrefix)
+            } else {
+                UpdateCheck.nextPageUrl(linkHeader)
+            }
         }
+        return best
     }
 
     /**
@@ -107,14 +128,18 @@ class AppUpdater(
         }
     }
 
-    private fun fetchText(url: String, maxBytes: Long, @StringRes error: Int): String {
+    private fun fetchText(url: String, maxBytes: Long, @StringRes error: Int): String =
+        fetchTextWithLink(url, maxBytes, error).first
+
+    private fun fetchTextWithLink(url: String, maxBytes: Long, @StringRes error: Int): Pair<String, String?> {
         try {
             execute(url).use { response ->
                 val body = response.body
                 if (!response.isSuccessful || body == null) throw UpdateException(error)
+                val link = response.headers("Link").takeIf { it.isNotEmpty() }?.joinToString(",")
                 val bytes = body.byteStream().use { it.readNBytesCompat(maxBytes + 1) }
                 if (bytes.size > maxBytes) throw UpdateException(error)
-                return String(bytes, Charsets.UTF_8)
+                return String(bytes, Charsets.UTF_8) to link
             }
         } catch (e: IOException) {
             throw UpdateException(if (cancelled) R.string.update_cancelled else error, e)
