@@ -94,6 +94,8 @@ class YouTubeLiveApi(
         const val DEFAULT_BASE_URL = "https://www.googleapis.com/youtube/v3"
         const val DEFAULT_STREAM_TITLE = "Baba TTS"
         const val DEFAULT_BROADCAST_TITLE = "Baba TTS Live"
+        /** YouTube's limit. */
+        private const val MAX_TITLE_LENGTH = 100
 
         /** Snippet fields videos.update erases if they are left out. */
         private val EDITABLE_SNIPPET_FIELDS =
@@ -251,7 +253,7 @@ class YouTubeLiveApi(
         privacyStatus: BroadcastPrivacy,
         scheduledStartTime: String = nowIsoProvider()
     ): YouTubeBroadcast {
-        val cleanTitle = title.trim().ifEmpty { DEFAULT_BROADCAST_TITLE }
+        val cleanTitle = title.trim().take(MAX_TITLE_LENGTH).trim().ifEmpty { DEFAULT_BROADCAST_TITLE }
         val url = "$normalizedBaseUrl/liveBroadcasts".toHttpUrl().newBuilder()
             .addQueryParameter("part", "snippet,status,contentDetails")
             .build()

@@ -270,7 +270,8 @@ class YouTubeChatPoller(
 
     fun shutdown() {
         stop()
-        client.connectionPool.evictAll()
+        // Closing a TLS socket writes to the network, which the main thread may not do.
+        Thread { client.connectionPool.evictAll() }.start()
         client.dispatcher.executorService.shutdown()
     }
 

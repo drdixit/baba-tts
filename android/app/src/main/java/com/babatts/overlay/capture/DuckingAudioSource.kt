@@ -243,12 +243,11 @@ class DuckingAudioSource(
             }
 
             if (micEnabled) {
-                val session = buildMicSession(echoCanceler)
-                if (session == null) {
-                    runCatching { gameRec.release() }
-                    return false
+                micSession = buildMicSession(echoCanceler)
+                if (micSession == null) {
+                    Log.w(TAG, "Mic unavailable; continuing without mic")
+                    onMicLost?.invoke()
                 }
-                micSession = session
             }
 
             gameRecord = gameRec

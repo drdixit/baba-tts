@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="baba_primary">#4CC2F5</color>
+    <color name="baba_on_primary">#00293D</color>
+    <color name="baba_primary_dark">#A8E1FF</color>
+    <color name="baba_primary_soft">#0E3A54</color>
+    <color name="baba_primary_soft_border">#2E759E</color>
+    <color name="baba_accent">#4CC2F5</color>
+    <color name="baba_accent_soft">#0E3A54</color>
+    <color name="baba_accent_text">#A8E1FF</color>
+    <color name="baba_live_soft">#45161A</color>
+    <color name="baba_live_text">#FCA5A5</color>
+    <color name="baba_error">#F87171</color>
+    <color name="baba_error_soft">#45161A</color>
+    <color name="baba_error_text">#FCA5A5</color>
+    <color name="baba_warning_bg">#33270B</color>
+    <color name="baba_warning_border">#8A6A12</color>
+    <color name="baba_warning_text">#FCD34D</color>
+    <color name="baba_green">#34D399</color>
+    <color name="baba_green_soft">#0C3427</color>
+    <color name="baba_green_text">#6EE7B7</color>
+    <color name="baba_bg">#0B1220</color>
+    <color name="baba_card">#131D2C</color>
+    <color name="baba_card_border">#26364A</color>
+    <color name="baba_surface_subtle">#17222F</color>
+    <color name="baba_surface_inset">#1B293A</color>
+    <color name="baba_chrome_bg">#101927</color>
+    <color name="baba_divider">#26364A</color>
+    <color name="baba_outline_input">#6F89A4</color>
+    <color name="baba_text_primary">#EEF4FA</color>
+    <color name="baba_text_secondary">#B6C4D4</color>
+    <color name="baba_text_muted">#9BACC0</color>
+    <color name="baba_meter_track">#4A6482</color>
+    <color name="baba_dialog">#1B2638</color>
+    <color name="baba_control_bg">#202E42</color>
+</resources>

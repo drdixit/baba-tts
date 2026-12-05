@@ -363,25 +363,21 @@ class CaptureConfigTest {
         )
 
         assertEquals(
-            "Vertical · 720p · Auto 3M · Fit · Mic Off · Duck On",
+            "Vertical · 720p · Auto 3M · Fit",
             CaptureConfig.formatCaptureAdvancedSummary(
                 CaptureOrientation.VERTICAL,
                 CaptureQuality.Q720P30,
                 CaptureBitrate.AUTO,
-                FrameFit.FIT,
-                micEnabled = false,
-                duckingEnabled = true
+                FrameFit.FIT
             )
         )
         assertEquals(
-            "Horizontal · 1080p · 8M · Fill · Mic On · Duck Off",
+            "Horizontal · 1080p · 8M · Fill",
             CaptureConfig.formatCaptureAdvancedSummary(
                 CaptureOrientation.HORIZONTAL,
                 CaptureQuality.Q1080P30,
                 CaptureBitrate.MBPS_8,
-                FrameFit.FILL,
-                micEnabled = true,
-                duckingEnabled = false
+                FrameFit.FILL
             )
         )
     }

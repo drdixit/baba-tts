@@ -5,7 +5,7 @@
     android:id="@+id/root_container"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/baba_bg_light"
+    android:background="@color/baba_bg"
     android:orientation="vertical">
 
     <!-- Persistent Studio Header -->
@@ -37,110 +37,129 @@
                 android:src="@drawable/baba_mascot" />
         </FrameLayout>
 
+        <!-- Pills shrink inside this box, so they can never push the gear off screen -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_marginEnd="8dp"
             android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/app_name"
-                android:textAppearance="@style/TextAppearance.BabaTTS.Wordmark" />
-
-            <TextView
-                android:id="@+id/text_header_subtitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="@string/app_subtitle"
-                android:textColor="@color/baba_text_secondary"
-                android:textSize="11.5sp" />
-        </LinearLayout>
-
-        <FrameLayout
-            android:id="@+id/btn_header_overlay_status"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="2dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:paddingStart="2dp"
-            android:paddingEnd="2dp">
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal">
 
             <LinearLayout
-                android:id="@+id/pill_overlay_status"
-                android:layout_width="wrap_content"
+                android:id="@+id/header_title"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_pill_status"
-                android:backgroundTint="@color/baba_surface_inset"
-                android:gravity="center_vertical"
-                android:importantForAccessibility="noHideDescendants"
-                android:orientation="horizontal"
-                android:paddingStart="9dp"
-                android:paddingTop="5dp"
-                android:paddingEnd="9dp"
-                android:paddingBottom="5dp">
-
-                <View
-                    android:id="@+id/dot_overlay_status"
-                    android:layout_width="7dp"
-                    android:layout_height="7dp"
-                    android:background="@drawable/bg_status_dot" />
+                android:layout_marginStart="10dp"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
 
                 <TextView
-                    android:id="@+id/text_header_status"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="5dp"
+                    android:id="@+id/text_wordmark"
+                    android:gravity="center_vertical"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="@string/status_pill_idle"
-                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
-                    android:textColor="@color/baba_text_secondary" />
+                    android:text="@string/app_name"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.Wordmark"
+                    app:autoSizeTextType="uniform"
+                    app:autoSizeMinTextSize="10dp"
+                    app:autoSizeMaxTextSize="20sp"
+                    app:autoSizeStepGranularity="1sp" />
+
             </LinearLayout>
-        </FrameLayout>
 
-        <FrameLayout
-            android:id="@+id/btn_header_capture_status"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:paddingStart="2dp"
-            android:paddingEnd="2dp">
-
-            <TextView
-                android:id="@+id/pill_header_capture_status"
+            <FrameLayout
+                android:id="@+id/btn_header_overlay_status"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_pill_status"
-                android:backgroundTint="@color/baba_surface_inset"
-                android:ellipsize="end"
-                android:importantForAccessibility="no"
-                android:maxLines="1"
-                android:paddingStart="9dp"
-                android:paddingTop="5dp"
-                android:paddingEnd="9dp"
-                android:paddingBottom="5dp"
-                android:text="@string/capture_pill_off"
-                android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
-                android:textColor="@color/baba_text_secondary" />
-        </FrameLayout>
+                android:layout_marginEnd="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp">
+
+                <LinearLayout
+                    android:id="@+id/pill_overlay_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:gravity="center_vertical"
+                    android:importantForAccessibility="noHideDescendants"
+                    android:orientation="horizontal"
+                    android:paddingStart="9dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="5dp">
+
+                    <View
+                        android:id="@+id/dot_overlay_status"
+                        android:layout_width="7dp"
+                        android:layout_height="7dp"
+                        android:background="@drawable/bg_status_dot" />
+
+                    <TextView
+                        android:id="@+id/text_header_status"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="@string/status_pill_idle"
+                        android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                        android:textColor="@color/baba_text_secondary" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/btn_header_capture_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingStart="2dp"
+                android:paddingEnd="2dp">
+
+                <TextView
+                    android:id="@+id/pill_header_capture_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:ellipsize="end"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:paddingStart="9dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="5dp"
+                    android:text="@string/capture_pill_off"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                    android:textColor="@color/baba_text_secondary" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btn_settings"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="-12dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/settings_title"
+            android:src="@drawable/ic_settings"
+            app:tint="@color/baba_text_secondary" />
     </LinearLayout>
 
     <View
@@ -194,7 +213,7 @@
                 android:fontFamily="@font/font_baba_display"
                 android:minHeight="48dp"
                 android:text="@string/btn_grant_permission"
-                android:textColor="@android:color/white"
+                android:textColor="@color/baba_on_primary"
                 android:textStyle="bold"
                 app:backgroundTint="@color/baba_primary"
                 app:cornerRadius="12dp" />
@@ -245,7 +264,7 @@
                             android:id="@+id/toggle_capture_mode"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="0dp"
+                            android:layout_marginBottom="14dp"
                             android:saveEnabled="false"
                             app:checkedButton="@id/btn_capture_mode_record"
                             app:selectionRequired="true"
@@ -278,7 +297,6 @@
                         <!-- 2. What is happening right now -->
 
                         <LinearLayout
-                            android:layout_marginTop="14dp"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:gravity="center_vertical"
@@ -297,7 +315,6 @@
                                 android:id="@+id/chrono_capture"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginEnd="10dp"
                                 android:fontFamily="@font/font_jetbrains_mono"
                                 android:fontFeatureSettings="tnum"
                                 android:textColor="@color/baba_text_primary"
@@ -309,6 +326,7 @@
                                 android:id="@+id/pill_capture_status"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
+                                android:layout_marginStart="10dp"
                                 android:background="@drawable/bg_pill_status"
                                 android:backgroundTint="@color/baba_surface_inset"
                                 android:paddingStart="10dp"
@@ -400,24 +418,6 @@
                                             android:textColor="@color/baba_text_primary"
                                             android:textSize="12sp"
                                             android:textStyle="bold" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_capture_yt_auth"
-                                            style="@style/Widget.Material3.Button.TonalButton"
-                                            android:layout_width="wrap_content"
-                                            android:layout_height="wrap_content"
-                                            android:minHeight="48dp"
-                                            android:minWidth="0dp"
-                                            android:paddingStart="12dp"
-                                            android:paddingEnd="12dp"
-                                            android:text="@string/btn_yt_sign_in"
-                                            android:textColor="@color/baba_accent_text"
-                                            android:textSize="12sp"
-                                            android:textStyle="bold"
-                                            app:backgroundTint="@color/baba_accent_soft"
-                                            app:cornerRadius="10dp"
-                                            app:strokeColor="@color/baba_primary_soft_border"
-                                            app:strokeWidth="1dp" />
 
                                         <com.google.android.material.button.MaterialButton
                                             android:id="@+id/btn_capture_yt_switch"
@@ -517,6 +517,7 @@
                                             android:imeOptions="actionDone"
                                             android:importantForAutofill="no"
                                             android:inputType="textCapSentences"
+                                            android:maxLength="100"
                                             android:maxLines="1"
                                             android:minHeight="48dp"
                                             android:saveEnabled="false"
@@ -734,837 +735,6 @@
                             </LinearLayout>
                         </LinearLayout>
 
-                        <!-- 4. One button that says what it does -->
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btn_toggle_capture"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:fontFamily="@font/font_baba_display"
-                            android:minHeight="52dp"
-                            android:text="@string/btn_start_recording"
-                            android:textColor="@color/baba_ink"
-                            android:textSize="15sp"
-                            android:textStyle="bold"
-                            app:backgroundTint="@color/baba_brand_cyan"
-                            app:cornerRadius="12dp"
-                            app:strokeColor="@color/baba_ink"
-                            app:strokeWidth="1.5dp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    style="@style/Widget.BabaTTS.Card"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="@string/label_read_chat"
-                                android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
-
-                            <TextView
-                                android:id="@+id/pill_yt_status"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="10dp"
-                                android:background="@drawable/bg_pill_status"
-                                android:backgroundTint="@color/baba_surface_inset"
-                                android:paddingStart="10dp"
-                                android:paddingTop="4dp"
-                                android:paddingEnd="10dp"
-                                android:paddingBottom="4dp"
-                                android:text="@string/youtube_pill_off"
-                                android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
-                                android:textColor="@color/baba_text_secondary"
-                                android:textSize="11.5sp" />
-
-                            <com.google.android.material.materialswitch.MaterialSwitch
-                                android:id="@+id/switch_youtube_enabled"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:contentDescription="@string/cd_yt_switch"
-                                android:minHeight="48dp"
-                                android:saveEnabled="false" />
-                        </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/text_yt_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="@string/youtube_status_off"
-                            android:textColor="@color/baba_text_secondary"
-                            android:textSize="12sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btn_yt_more"
-                            style="@style/Widget.Material3.Button.TextButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:paddingStart="0dp"
-                            android:paddingEnd="12dp"
-                            android:text="@string/btn_yt_more"
-                            android:textColor="@color/baba_accent_text"
-                            android:textSize="12sp"
-                            android:visibility="gone" />
-
-                        <LinearLayout
-                            android:id="@+id/yt_chat_details"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
-
-                            <com.google.android.material.textfield.TextInputLayout
-                                android:id="@+id/input_layout_yt_channel"
-                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="10dp"
-                                android:hint="@string/label_yt_channel"
-                                app:boxBackgroundColor="@color/baba_surface_subtle"
-                                app:boxCornerRadiusBottomEnd="12dp"
-                                app:boxCornerRadiusBottomStart="12dp"
-                                app:boxCornerRadiusTopEnd="12dp"
-                                app:boxCornerRadiusTopStart="12dp"
-                                app:placeholderText="@string/hint_yt_channel"
-                                app:placeholderTextColor="@color/baba_text_muted">
-
-                                <com.google.android.material.textfield.TextInputEditText
-                                    android:id="@+id/edit_yt_channel_id"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:imeOptions="actionDone"
-                                    android:importantForAutofill="no"
-                                    android:inputType="textNoSuggestions"
-                                    android:maxLines="1"
-                                    android:minHeight="48dp"
-                                    android:textColor="@color/baba_text_primary"
-                                    android:textSize="13sp" />
-                            </com.google.android.material.textfield.TextInputLayout>
-
-                            <TextView
-                                android:id="@+id/text_yt_resolved_channel"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:textColor="@color/baba_accent_text"
-                                android:textSize="12sp"
-                                android:textStyle="bold"
-                                android:visibility="gone" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="10dp"
-                                android:text="@string/label_yt_chat_mode"
-                                android:textColor="@color/baba_text_secondary"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <com.google.android.material.button.MaterialButtonToggleGroup
-                                android:id="@+id/toggle_yt_chat_mode"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:saveEnabled="false"
-                                app:checkedButton="@id/btn_yt_mode_live"
-                                app:selectionRequired="true"
-                                app:singleSelection="true">
-
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/btn_yt_mode_live"
-                                    style="@style/Widget.BabaTTS.SegmentedButton"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:saveEnabled="false"
-                                    android:text="@string/yt_mode_live" />
-
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/btn_yt_mode_top"
-                                    style="@style/Widget.BabaTTS.SegmentedButton"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:saveEnabled="false"
-                                    android:text="@string/yt_mode_top" />
-                            </com.google.android.material.button.MaterialButtonToggleGroup>
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btn_apply_youtube"
-                                style="@style/Widget.Material3.Button.TonalButton"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="10dp"
-                                android:minHeight="48dp"
-                                android:text="@string/btn_apply_youtube"
-                                android:textColor="@color/baba_accent_text"
-                                android:textSize="13sp"
-                                android:textStyle="bold"
-                                app:backgroundTint="@color/baba_accent_soft"
-                                app:cornerRadius="12dp"
-                                app:strokeColor="@color/baba_primary_soft_border"
-                                app:strokeWidth="1dp" />
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btn_yt_use_mine"
-                                style="@style/Widget.Material3.Button.TextButton"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:minHeight="48dp"
-                                android:paddingStart="0dp"
-                                android:paddingEnd="12dp"
-                                android:text="@string/btn_yt_use_mine"
-                                android:textColor="@color/baba_accent_text"
-                                android:textSize="12sp"
-                                android:visibility="gone" />
-                        </LinearLayout>
-
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:layout_marginTop="12dp"
-                            android:layout_marginBottom="12dp"
-                            android:background="@color/baba_divider" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="10dp"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/hero_title"
-                                    android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle"
-                                    android:textSize="14.5sp" />
-
-                                <TextView
-                                    android:id="@+id/text_overlay_state"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="1dp"
-                                    android:text="@string/hero_status_stopped"
-                                    android:textColor="@color/baba_text_secondary"
-                                    android:textSize="12sp" />
-                            </LinearLayout>
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btn_toggle_overlay"
-                                style="@style/Widget.Material3.Button.TonalButton"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:minHeight="48dp"
-                                android:minWidth="0dp"
-                                android:paddingStart="14dp"
-                                android:paddingEnd="14dp"
-                                android:text="@string/btn_start_overlay"
-                                android:textColor="@color/baba_accent_text"
-                                android:textSize="13sp"
-                                android:textStyle="bold"
-                                app:backgroundTint="@color/baba_accent_soft"
-                                app:cornerRadius="12dp"
-                                app:strokeColor="@color/baba_primary_soft_border"
-                                app:strokeWidth="1dp" />
-                        </LinearLayout>
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    style="@style/Widget.BabaTTS.Card"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/label_live_controls"
-                            android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
-
-                        <com.google.android.material.card.MaterialCardView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            app:cardBackgroundColor="@color/baba_surface_inset"
-                            app:cardCornerRadius="12dp"
-                            app:cardElevation="0dp"
-                            app:strokeWidth="0dp">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical"
-                                android:paddingStart="12dp"
-                                android:paddingTop="10dp"
-                                android:paddingEnd="12dp"
-                                android:paddingBottom="10dp">
-
-                                <LinearLayout
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:gravity="center_vertical"
-                                    android:orientation="horizontal">
-
-                                    <TextView
-                                        android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
-                                        android:layout_weight="1"
-                                        android:text="@string/label_capture_stream_tts_volume"
-                                        android:textColor="@color/baba_text_primary"
-                                        android:textSize="13sp"
-                                        android:textStyle="bold" />
-
-                                    <TextView
-                                        android:id="@+id/text_stream_tts_volume_value"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:background="@drawable/bg_pill_status"
-                                        android:backgroundTint="@color/baba_primary_soft"
-                                        android:paddingStart="10dp"
-                                        android:paddingTop="3dp"
-                                        android:paddingEnd="10dp"
-                                        android:paddingBottom="3dp"
-                                        android:text="100%"
-                                        android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
-                                        android:textColor="@color/baba_primary_dark"
-                                        android:textSize="12sp" />
-                                </LinearLayout>
-
-                                <com.google.android.material.slider.Slider
-                                    android:id="@+id/slider_stream_tts_volume"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:contentDescription="@string/cd_capture_stream_tts_volume"
-                                    android:saveEnabled="false"
-                                    android:stepSize="1"
-                                    android:value="100"
-                                    android:valueFrom="0"
-                                    android:valueTo="100"
-                                    app:haloColor="#3300A2E8"
-                                    app:labelBehavior="gone"
-                                    app:thumbColor="@color/baba_brand_cyan"
-                                    app:thumbHeight="20dp"
-                                    app:thumbRadius="10dp"
-                                    app:thumbStrokeColor="@color/baba_ink"
-                                    app:thumbStrokeWidth="1.5dp"
-                                    app:thumbTrackGapSize="0dp"
-                                    app:thumbWidth="20dp"
-                                    app:tickVisible="false"
-                                    app:trackColorActive="@color/baba_primary"
-                                    app:trackColorInactive="@color/baba_outline_input"
-                                    app:trackHeight="6dp"
-                                    app:trackStopIndicatorSize="0dp" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/helper_capture_stream_tts_volume"
-                                    android:textColor="@color/baba_text_secondary"
-                                    android:textSize="11sp" />
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
-
-                        <LinearLayout
-                            android:layout_marginTop="8dp"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingTop="4dp"
-                            android:paddingBottom="4dp">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="10dp"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/label_capture_mic"
-                                    android:textColor="@color/baba_text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="1dp"
-                                    android:text="@string/helper_capture_mic"
-                                    android:textColor="@color/baba_text_secondary"
-                                    android:textSize="11sp" />
-                            </LinearLayout>
-
-                            <com.google.android.material.materialswitch.MaterialSwitch
-                                android:id="@+id/switch_capture_mic"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:checked="false"
-                                android:contentDescription="@string/cd_capture_mic"
-                                android:minHeight="48dp"
-                                android:saveEnabled="false" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/layout_mic_controls"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_mic_controls"
-                            android:orientation="vertical"
-                            android:padding="12dp"
-                            android:visibility="gone">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal">
-
-                                <TextView
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:text="@string/label_mic_volume"
-                                    android:textColor="@color/baba_text_primary"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/text_mic_volume_value"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:background="@drawable/bg_pill_status"
-                                    android:backgroundTint="@color/baba_primary_soft"
-                                    android:paddingHorizontal="10dp"
-                                    android:paddingVertical="3dp"
-                                    android:text="100%"
-                                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
-                                    android:textColor="@color/baba_primary_dark"
-                                    android:textSize="12sp" />
-                            </LinearLayout>
-
-                            <com.google.android.material.slider.Slider
-                                android:id="@+id/slider_mic_volume"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:contentDescription="@string/cd_mic_volume"
-                                android:saveEnabled="false"
-                                android:stepSize="1"
-                                android:value="100"
-                                android:valueFrom="0"
-                                android:valueTo="200"
-                                app:haloColor="#3300A2E8"
-                                app:labelBehavior="gone"
-                                app:thumbColor="@color/baba_brand_cyan"
-                                app:thumbHeight="20dp"
-                                app:thumbRadius="10dp"
-                                app:thumbStrokeColor="@color/baba_ink"
-                                app:thumbStrokeWidth="1.5dp"
-                                app:thumbTrackGapSize="0dp"
-                                app:thumbWidth="20dp"
-                                app:tickVisible="false"
-                                app:trackColorActive="@color/baba_primary"
-                                app:trackColorInactive="@color/baba_outline_input"
-                                app:trackHeight="6dp"
-                                app:trackStopIndicatorSize="0dp" />
-
-                            <com.google.android.material.progressindicator.LinearProgressIndicator
-                                android:id="@+id/meter_mic"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginHorizontal="14dp"
-                                android:importantForAccessibility="no"
-                                android:max="100"
-                                app:indicatorColor="@color/baba_green_text"
-                                app:trackColor="@color/baba_outline_input"
-                                app:trackCornerRadius="3dp"
-                                app:trackStopIndicatorSize="0dp"
-                                app:trackThickness="6dp" />
-
-                            <TextView
-                                android:id="@+id/text_mic_level_hint"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:text="@string/mic_level_idle"
-                                android:textColor="@color/baba_text_secondary"
-                                android:textSize="11sp" />
-
-                            <TextView
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="10dp"
-                                android:text="@string/label_mic_noise"
-                                android:textColor="@color/baba_text_primary"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <com.google.android.material.button.MaterialButtonToggleGroup
-                                android:id="@+id/toggle_mic_noise"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp"
-                                android:saveEnabled="false"
-                                app:checkedButton="@id/btn_mic_noise_standard"
-                                app:selectionRequired="true"
-                                app:singleSelection="true">
-
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/btn_mic_noise_off"
-                                    style="@style/Widget.BabaTTS.SegmentedButton"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:saveEnabled="false"
-                                    android:text="@string/mic_noise_off" />
-
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/btn_mic_noise_standard"
-                                    style="@style/Widget.BabaTTS.SegmentedButton"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:saveEnabled="false"
-                                    android:text="@string/mic_noise_standard" />
-
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/btn_mic_noise_strong"
-                                    style="@style/Widget.BabaTTS.SegmentedButton"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:saveEnabled="false"
-                                    android:text="@string/mic_noise_strong" />
-                            </com.google.android.material.button.MaterialButtonToggleGroup>
-
-                            <TextView
-                                android:id="@+id/text_mic_noise_hint"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp"
-                                android:text="@string/mic_noise_hint_standard"
-                                android:textColor="@color/baba_text_secondary"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <com.google.android.material.card.MaterialCardView
-                            android:id="@+id/card_capture_camera"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            app:cardBackgroundColor="@color/baba_surface_subtle"
-                            app:cardCornerRadius="12dp"
-                            app:cardElevation="0dp"
-                            app:strokeColor="@color/baba_card_border"
-                            app:strokeWidth="1dp">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical"
-                                android:paddingHorizontal="12dp"
-                                android:paddingVertical="10dp">
-
-                                <LinearLayout
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:gravity="center_vertical"
-                                    android:orientation="horizontal">
-
-                                    <LinearLayout
-                                        android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginEnd="10dp"
-                                        android:layout_weight="1"
-                                        android:orientation="vertical">
-
-                                        <TextView
-                                            android:layout_width="wrap_content"
-                                            android:layout_height="wrap_content"
-                                            android:text="@string/label_capture_camera"
-                                            android:textColor="@color/baba_text_primary"
-                                            android:textSize="13sp"
-                                            android:textStyle="bold" />
-
-                                        <TextView
-                                            android:id="@+id/text_capture_camera_helper"
-                                            android:layout_width="wrap_content"
-                                            android:layout_height="wrap_content"
-                                            android:layout_marginTop="1dp"
-                                            android:text="@string/helper_capture_camera_off"
-                                            android:textColor="@color/baba_text_secondary"
-                                            android:textSize="11sp" />
-                                    </LinearLayout>
-
-                                    <com.google.android.material.materialswitch.MaterialSwitch
-                                        android:id="@+id/switch_capture_camera"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:checked="false"
-                                        android:contentDescription="@string/cd_capture_camera"
-                                        android:minHeight="48dp"
-                                        android:saveEnabled="false" />
-                                </LinearLayout>
-
-                                <LinearLayout
-                                    android:id="@+id/camera_config_container"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:orientation="vertical"
-                                    android:visibility="gone"
-                                    tools:visibility="visible">
-
-                                    <View
-                                        android:layout_width="match_parent"
-                                        android:layout_height="1dp"
-                                        android:layout_marginTop="6dp"
-                                        android:layout_marginBottom="10dp"
-                                        android:background="@color/baba_divider" />
-
-                                    <LinearLayout
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:gravity="center_vertical"
-                                        android:orientation="horizontal">
-
-                                        <TextView
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:text="@string/label_camera_position"
-                                            android:textColor="@color/baba_text_secondary"
-                                            android:textSize="12sp"
-                                            android:textStyle="bold" />
-
-                                        <TextView
-                                            android:id="@+id/text_camera_position_value"
-                                            android:layout_width="wrap_content"
-                                            android:layout_height="wrap_content"
-                                            android:fontFamily="@font/font_jetbrains_mono"
-                                            android:fontFeatureSettings="tnum"
-                                            android:textColor="@color/baba_primary"
-                                            android:textSize="11sp"
-                                            android:textStyle="bold"
-                                            tools:text="Top Right · Medium" />
-                                    </LinearLayout>
-
-                                    <com.babatts.overlay.ui.CameraPositionStageView
-                                        android:id="@+id/view_camera_stage"
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:contentDescription="@string/cd_camera_stage" />
-
-                                    <TextView
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="4dp"
-                                        android:text="@string/helper_camera_position_drag"
-                                        android:textColor="@color/baba_text_muted"
-                                        android:textSize="11sp" />
-
-                                    <com.google.android.material.button.MaterialButtonToggleGroup
-                                        android:id="@+id/toggle_camera_corner"
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:saveEnabled="false"
-                                        app:selectionRequired="false"
-                                        app:singleSelection="true">
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_corner_tl"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:contentDescription="@string/cd_camera_corner_tl"
-                                            android:saveEnabled="false"
-                                            android:text="@string/camera_corner_tl" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_corner_tr"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:contentDescription="@string/cd_camera_corner_tr"
-                                            android:saveEnabled="false"
-                                            android:text="@string/camera_corner_tr" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_corner_bl"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:contentDescription="@string/cd_camera_corner_bl"
-                                            android:saveEnabled="false"
-                                            android:text="@string/camera_corner_bl" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_corner_br"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:contentDescription="@string/cd_camera_corner_br"
-                                            android:saveEnabled="false"
-                                            android:text="@string/camera_corner_br" />
-                                    </com.google.android.material.button.MaterialButtonToggleGroup>
-
-                                    <TextView
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="10dp"
-                                        android:text="@string/label_camera_size"
-                                        android:textColor="@color/baba_text_secondary"
-                                        android:textSize="12sp"
-                                        android:textStyle="bold" />
-
-                                    <com.google.android.material.button.MaterialButtonToggleGroup
-                                        android:id="@+id/toggle_camera_size"
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="6dp"
-                                        android:saveEnabled="false"
-                                        app:checkedButton="@id/btn_camera_size_medium"
-                                        app:selectionRequired="true"
-                                        app:singleSelection="true">
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_size_small"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:saveEnabled="false"
-                                            android:contentDescription="@string/cd_camera_size_small"
-                                            android:text="@string/camera_size_small" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_size_medium"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:saveEnabled="false"
-                                            android:contentDescription="@string/cd_camera_size_medium"
-                                            android:text="@string/camera_size_medium" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_size_large"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:saveEnabled="false"
-                                            android:contentDescription="@string/cd_camera_size_large"
-                                            android:text="@string/camera_size_large" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_size_extra_large"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:contentDescription="@string/cd_camera_size_extra_large"
-                                            android:saveEnabled="false"
-                                            android:text="@string/camera_size_extra_large" />
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btn_camera_size_huge"
-                                            style="@style/Widget.BabaTTS.SegmentedButton"
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:contentDescription="@string/cd_camera_size_huge"
-                                            android:saveEnabled="false"
-                                            android:text="@string/camera_size_huge" />
-                                    </com.google.android.material.button.MaterialButtonToggleGroup>
-
-                                    <LinearLayout
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:gravity="center_vertical"
-                                        android:orientation="horizontal">
-
-                                        <LinearLayout
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_marginEnd="10dp"
-                                            android:layout_weight="1"
-                                            android:orientation="vertical">
-
-                                            <TextView
-                                                android:layout_width="wrap_content"
-                                                android:layout_height="wrap_content"
-                                                android:text="@string/label_camera_mirror"
-                                                android:textColor="@color/baba_text_primary"
-                                                android:textSize="13sp"
-                                                android:textStyle="bold" />
-
-                                            <TextView
-                                                android:layout_width="wrap_content"
-                                                android:layout_height="wrap_content"
-                                                android:layout_marginTop="1dp"
-                                                android:text="@string/helper_camera_mirror"
-                                                android:textColor="@color/baba_text_secondary"
-                                                android:textSize="11sp" />
-                                        </LinearLayout>
-
-                                        <com.google.android.material.materialswitch.MaterialSwitch
-                                            android:id="@+id/switch_camera_mirror"
-                                            android:layout_width="wrap_content"
-                                            android:layout_height="wrap_content"
-                                            android:checked="true"
-                                            android:contentDescription="@string/cd_camera_mirror"
-                                            android:minHeight="48dp"
-                                            android:saveEnabled="false" />
-                                    </LinearLayout>
-                                </LinearLayout>
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
-
                         <LinearLayout
                             android:id="@+id/capture_video_settings"
                             android:layout_width="match_parent"
@@ -1617,7 +787,7 @@
                                         android:maxLines="2"
                                         android:textColor="@color/baba_text_secondary"
                                         android:textSize="11sp"
-                                        tools:text="Vertical · 720p · Auto 3M · Fit · Mic Off · Duck On" />
+                                        tools:text="Vertical · 720p · Auto 3M · Fit" />
                                 </LinearLayout>
 
                                 <ImageView
@@ -1635,15 +805,6 @@
                                 android:layout_marginTop="8dp"
                                 android:orientation="vertical"
                                 android:visibility="gone">
-
-                                <!-- Category 1: Video -->
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/section_video_settings"
-                                    android:textColor="@color/baba_accent_text"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
 
                                 <com.google.android.material.card.MaterialCardView
                                     android:layout_width="match_parent"
@@ -1894,80 +1055,854 @@
                                             android:textSize="11sp" />
                                     </LinearLayout>
                                 </com.google.android.material.card.MaterialCardView>
+                            </LinearLayout>
+                        </LinearLayout>
 
-                                <!-- Category 2: Audio -->
-                                <TextView
+                        <!-- 4. One button that says what it does -->
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_toggle_capture"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:fontFamily="@font/font_baba_display"
+                            android:minHeight="52dp"
+                            android:text="@string/btn_start_recording"
+                            android:textColor="@color/baba_ink"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            app:backgroundTint="@color/baba_brand_cyan"
+                            app:cornerRadius="12dp"
+                            app:strokeColor="@color/baba_ink"
+                            app:strokeWidth="1.5dp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.BabaTTS.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="16dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:paddingVertical="8dp"
+                                android:text="@string/label_read_chat"
+                                android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
+
+                            <TextView
+                                android:id="@+id/pill_yt_status"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:background="@drawable/bg_pill_status"
+                                android:backgroundTint="@color/baba_surface_inset"
+                                android:paddingStart="10dp"
+                                android:paddingTop="4dp"
+                                android:paddingEnd="10dp"
+                                android:paddingBottom="4dp"
+                                android:text="@string/youtube_pill_off"
+                                android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                                android:textColor="@color/baba_text_secondary"
+                                android:textSize="11.5sp" />
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switch_youtube_enabled"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:contentDescription="@string/cd_yt_switch"
+                                android:minHeight="48dp"
+                                android:saveEnabled="false" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/text_yt_status"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="4dp"
+                            android:text="@string/youtube_status_off"
+                            android:textColor="@color/baba_text_secondary"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_yt_start_overlay"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:minHeight="48dp"
+                            android:text="@string/btn_start_overlay"
+                            android:textColor="@color/baba_accent_text"
+                            android:textSize="13sp"
+                            android:textStyle="bold"
+                            android:visibility="gone"
+                            app:backgroundTint="@color/baba_accent_soft"
+                            app:cornerRadius="12dp"
+                            app:strokeColor="@color/baba_primary_soft_border"
+                            app:strokeWidth="1dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_yt_more"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:paddingStart="0dp"
+                            android:paddingEnd="12dp"
+                            android:text="@string/btn_yt_more"
+                            android:textColor="@color/baba_accent_text"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/yt_chat_details"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                android:id="@+id/input_layout_yt_channel"
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:hint="@string/label_yt_channel"
+                                app:boxBackgroundColor="@color/baba_surface_subtle"
+                                app:boxCornerRadiusBottomEnd="12dp"
+                                app:boxCornerRadiusBottomStart="12dp"
+                                app:boxCornerRadiusTopEnd="12dp"
+                                app:boxCornerRadiusTopStart="12dp"
+                                app:placeholderText="@string/hint_yt_channel"
+                                app:placeholderTextColor="@color/baba_text_muted">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/edit_yt_channel_id"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:imeOptions="actionDone"
+                                    android:importantForAutofill="no"
+                                    android:inputType="textNoSuggestions"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:textColor="@color/baba_text_primary"
+                                    android:textSize="13sp" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <TextView
+                                android:id="@+id/text_yt_resolved_channel"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:textColor="@color/baba_accent_text"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="@string/label_yt_chat_mode"
+                                android:textColor="@color/baba_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButtonToggleGroup
+                                android:id="@+id/toggle_yt_chat_mode"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:saveEnabled="false"
+                                app:checkedButton="@id/btn_yt_mode_live"
+                                app:selectionRequired="true"
+                                app:singleSelection="true">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_yt_mode_live"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:saveEnabled="false"
+                                    android:text="@string/yt_mode_live" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_yt_mode_top"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:saveEnabled="false"
+                                    android:text="@string/yt_mode_top" />
+                            </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_apply_youtube"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:minHeight="48dp"
+                                android:text="@string/btn_apply_youtube"
+                                android:textColor="@color/baba_accent_text"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/baba_accent_soft"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/baba_primary_soft_border"
+                                app:strokeWidth="1dp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_yt_use_mine"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="48dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="12dp"
+                                android:text="@string/btn_yt_use_mine"
+                                android:textColor="@color/baba_accent_text"
+                                android:textSize="12sp"
+                                android:visibility="gone" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.BabaTTS.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/label_live_controls"
+                            android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_mic_controls"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="10dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingTop="4dp"
+                                android:paddingBottom="4dp">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="10dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/label_capture_mic"
+                                        android:textColor="@color/baba_text_primary"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="1dp"
+                                        android:text="@string/helper_capture_mic"
+                                        android:textColor="@color/baba_text_secondary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                    android:id="@+id/switch_capture_mic"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginTop="14dp"
-                                    android:text="@string/section_audio_settings"
-                                    android:textColor="@color/baba_accent_text"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
+                                    android:checked="false"
+                                    android:contentDescription="@string/cd_capture_mic"
+                                    android:minHeight="48dp"
+                                    android:saveEnabled="false" />
+                            </LinearLayout>
 
-                                <com.google.android.material.card.MaterialCardView
+                            <LinearLayout
+                                android:id="@+id/layout_mic_controls"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="vertical"
+                                android:visibility="gone">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="@string/label_mic_volume"
+                                        android:textColor="@color/baba_text_primary"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/text_mic_volume_value"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:background="@drawable/bg_pill_status"
+                                        android:backgroundTint="@color/baba_primary_soft"
+                                        android:paddingHorizontal="10dp"
+                                        android:paddingVertical="3dp"
+                                        android:text="100%"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                                        android:textColor="@color/baba_primary_dark"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.slider.Slider
+                                    android:id="@+id/slider_mic_volume"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:contentDescription="@string/cd_mic_volume"
+                                    android:saveEnabled="false"
+                                    android:stepSize="1"
+                                    android:value="100"
+                                    android:valueFrom="0"
+                                    android:valueTo="200"
+                                    app:haloColor="#3300A2E8"
+                                    app:labelBehavior="gone"
+                                    app:thumbColor="@color/baba_brand_cyan"
+                                    app:thumbHeight="20dp"
+                                    app:thumbRadius="10dp"
+                                    app:thumbStrokeColor="@color/baba_ink"
+                                    app:thumbStrokeWidth="1.5dp"
+                                    app:thumbTrackGapSize="0dp"
+                                    app:thumbWidth="20dp"
+                                    app:tickVisible="false"
+                                    app:trackColorActive="@color/baba_primary"
+                                    app:trackColorInactive="@color/baba_outline_input"
+                                    app:trackHeight="6dp"
+                                    app:trackStopIndicatorSize="0dp" />
+
+                                <com.google.android.material.progressindicator.LinearProgressIndicator
+                                    android:id="@+id/meter_mic"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginHorizontal="14dp"
+                                    android:importantForAccessibility="no"
+                                    android:max="100"
+                                    app:indicatorColor="@color/baba_green_text"
+                                    app:trackColor="@color/baba_meter_track"
+                                    app:trackCornerRadius="2dp"
+                                    app:trackStopIndicatorSize="0dp"
+                                    app:trackThickness="4dp" />
+
+                                <TextView
+                                    android:id="@+id/text_mic_level_hint"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="6dp"
-                                    app:cardBackgroundColor="@color/baba_surface_inset"
-                                    app:cardCornerRadius="12dp"
-                                    app:cardElevation="0dp"
-                                    app:strokeWidth="0dp">
+                                    android:text="@string/mic_level_idle"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="11sp" />
 
-                                    <LinearLayout
-                                        android:layout_width="match_parent"
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:text="@string/label_mic_noise"
+                                    android:textColor="@color/baba_text_primary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButtonToggleGroup
+                                    android:id="@+id/toggle_mic_noise"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:saveEnabled="false"
+                                    app:checkedButton="@id/btn_mic_noise_standard"
+                                    app:selectionRequired="true"
+                                    app:singleSelection="true">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_mic_noise_off"
+                                        style="@style/Widget.BabaTTS.SegmentedButton"
+                                        android:layout_width="0dp"
                                         android:layout_height="wrap_content"
-                                        android:orientation="vertical"
-                                        android:paddingStart="12dp"
-                                        android:paddingTop="4dp"
+                                        android:layout_weight="1"
+                                        android:saveEnabled="false"
+                                        android:text="@string/mic_noise_off" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_mic_noise_standard"
+                                        style="@style/Widget.BabaTTS.SegmentedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:saveEnabled="false"
+                                        android:text="@string/mic_noise_standard" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_mic_noise_strong"
+                                        style="@style/Widget.BabaTTS.SegmentedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:saveEnabled="false"
+                                        android:text="@string/mic_noise_strong" />
+                                </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                                <TextView
+                                    android:id="@+id/text_mic_noise_hint"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:text="@string/mic_noise_hint_standard"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="11sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            app:cardBackgroundColor="@color/baba_surface_inset"
+                            app:cardCornerRadius="12dp"
+                            app:cardElevation="0dp"
+                            app:strokeWidth="0dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:paddingStart="12dp"
+                                android:paddingTop="10dp"
+                                android:paddingEnd="12dp"
+                                android:paddingBottom="10dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="@string/label_capture_stream_tts_volume"
+                                        android:textColor="@color/baba_text_primary"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/text_stream_tts_volume_value"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:background="@drawable/bg_pill_status"
+                                        android:backgroundTint="@color/baba_primary_soft"
+                                        android:paddingStart="10dp"
+                                        android:paddingTop="3dp"
                                         android:paddingEnd="10dp"
-                                        android:paddingBottom="4dp">
+                                        android:paddingBottom="3dp"
+                                        android:text="100%"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                                        android:textColor="@color/baba_primary_dark"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
 
+                                <com.google.android.material.slider.Slider
+                                    android:id="@+id/slider_stream_tts_volume"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:contentDescription="@string/cd_capture_stream_tts_volume"
+                                    android:saveEnabled="false"
+                                    android:stepSize="1"
+                                    android:value="100"
+                                    android:valueFrom="0"
+                                    android:valueTo="100"
+                                    app:haloColor="#3300A2E8"
+                                    app:labelBehavior="gone"
+                                    app:thumbColor="@color/baba_brand_cyan"
+                                    app:thumbHeight="20dp"
+                                    app:thumbRadius="10dp"
+                                    app:thumbStrokeColor="@color/baba_ink"
+                                    app:thumbStrokeWidth="1.5dp"
+                                    app:thumbTrackGapSize="0dp"
+                                    app:thumbWidth="20dp"
+                                    app:tickVisible="false"
+                                    app:trackColorActive="@color/baba_primary"
+                                    app:trackColorInactive="@color/baba_outline_input"
+                                    app:trackHeight="6dp"
+                                    app:trackStopIndicatorSize="0dp" />
 
-                                        <LinearLayout
-                                            android:layout_width="match_parent"
-                                            android:layout_height="wrap_content"
-                                            android:gravity="center_vertical"
-                                            android:orientation="horizontal"
-                                            android:paddingTop="4dp"
-                                            android:paddingBottom="4dp">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/helper_capture_stream_tts_volume"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="11sp" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
 
-                                            <LinearLayout
-                                                android:layout_width="0dp"
-                                                android:layout_height="wrap_content"
-                                                android:layout_marginEnd="10dp"
-                                                android:layout_weight="1"
-                                                android:orientation="vertical">
+                        <LinearLayout
+                            android:id="@+id/row_capture_ducking"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_mic_controls"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="4dp">
 
-                                                <TextView
-                                                    android:layout_width="wrap_content"
-                                                    android:layout_height="wrap_content"
-                                                    android:text="@string/label_capture_ducking"
-                                                    android:textColor="@color/baba_text_primary"
-                                                    android:textSize="13sp"
-                                                    android:textStyle="bold" />
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingTop="4dp"
+                                android:paddingBottom="4dp">
 
-                                                <TextView
-                                                    android:layout_width="wrap_content"
-                                                    android:layout_height="wrap_content"
-                                                    android:layout_marginTop="1dp"
-                                                    android:text="@string/helper_capture_ducking"
-                                                    android:textColor="@color/baba_text_secondary"
-                                                    android:textSize="11sp" />
-                                            </LinearLayout>
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="10dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
 
-                                            <com.google.android.material.materialswitch.MaterialSwitch
-                                                android:id="@+id/switch_capture_ducking"
-                                                android:layout_width="wrap_content"
-                                                android:layout_height="wrap_content"
-                                                android:checked="true"
-                                                android:contentDescription="@string/cd_capture_ducking"
-                                                android:minHeight="48dp"
-                                                android:saveEnabled="false" />
-                                        </LinearLayout>
-                                    </LinearLayout>
-                                </com.google.android.material.card.MaterialCardView>
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/label_capture_ducking"
+                                        android:textColor="@color/baba_text_primary"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
 
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="1dp"
+                                        android:text="@string/helper_capture_ducking"
+                                        android:textColor="@color/baba_text_secondary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                    android:id="@+id/switch_capture_ducking"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checked="true"
+                                    android:contentDescription="@string/cd_capture_ducking"
+                                    android:minHeight="48dp"
+                                    android:saveEnabled="false" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/card_capture_camera"
+                    style="@style/Widget.BabaTTS.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/label_capture_camera"
+                                    android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
+
+                                <TextView
+                                    android:id="@+id/text_capture_camera_helper"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="1dp"
+                                    android:text="@string/helper_capture_camera_off"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="11sp" />
+                            </LinearLayout>
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switch_capture_camera"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="false"
+                                android:contentDescription="@string/cd_capture_camera"
+                                android:minHeight="48dp"
+                                android:saveEnabled="false" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/camera_config_container"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone"
+                            tools:visibility="visible">
+
+                            <View
+                                android:layout_width="match_parent"
+                                android:layout_height="1dp"
+                                android:layout_marginTop="6dp"
+                                android:layout_marginBottom="10dp"
+                                android:background="@color/baba_divider" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="@string/label_camera_position"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/text_camera_position_value"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:fontFamily="@font/font_jetbrains_mono"
+                                    android:fontFeatureSettings="tnum"
+                                    android:textColor="@color/baba_primary"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold"
+                                    tools:text="Top Right · Medium" />
+                            </LinearLayout>
+
+                            <com.babatts.overlay.ui.CameraPositionStageView
+                                android:id="@+id/view_camera_stage"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:contentDescription="@string/cd_camera_stage" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="@string/helper_camera_position_drag"
+                                android:textColor="@color/baba_text_muted"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButtonToggleGroup
+                                android:id="@+id/toggle_camera_corner"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:saveEnabled="false"
+                                app:selectionRequired="false"
+                                app:singleSelection="true">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_corner_tl"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:contentDescription="@string/cd_camera_corner_tl"
+                                    android:saveEnabled="false"
+                                    android:text="@string/camera_corner_tl" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_corner_tr"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:contentDescription="@string/cd_camera_corner_tr"
+                                    android:saveEnabled="false"
+                                    android:text="@string/camera_corner_tr" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_corner_bl"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:contentDescription="@string/cd_camera_corner_bl"
+                                    android:saveEnabled="false"
+                                    android:text="@string/camera_corner_bl" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_corner_br"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:contentDescription="@string/cd_camera_corner_br"
+                                    android:saveEnabled="false"
+                                    android:text="@string/camera_corner_br" />
+                            </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="@string/label_camera_size"
+                                android:textColor="@color/baba_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButtonToggleGroup
+                                android:id="@+id/toggle_camera_size"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:saveEnabled="false"
+                                app:checkedButton="@id/btn_camera_size_medium"
+                                app:selectionRequired="true"
+                                app:singleSelection="true">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_size_small"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:saveEnabled="false"
+                                    android:contentDescription="@string/cd_camera_size_small"
+                                    android:text="@string/camera_size_small" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_size_medium"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:saveEnabled="false"
+                                    android:contentDescription="@string/cd_camera_size_medium"
+                                    android:text="@string/camera_size_medium" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_size_large"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:saveEnabled="false"
+                                    android:contentDescription="@string/cd_camera_size_large"
+                                    android:text="@string/camera_size_large" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_size_extra_large"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:contentDescription="@string/cd_camera_size_extra_large"
+                                    android:saveEnabled="false"
+                                    android:text="@string/camera_size_extra_large" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_camera_size_huge"
+                                    style="@style/Widget.BabaTTS.SegmentedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:contentDescription="@string/cd_camera_size_huge"
+                                    android:saveEnabled="false"
+                                    android:text="@string/camera_size_huge" />
+                            </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="10dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/label_camera_mirror"
+                                        android:textColor="@color/baba_text_primary"
+                                        android:textSize="13sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="1dp"
+                                        android:text="@string/helper_camera_mirror"
+                                        android:textColor="@color/baba_text_secondary"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                    android:id="@+id/switch_camera_mirror"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:checked="true"
+                                    android:contentDescription="@string/cd_camera_mirror"
+                                    android:minHeight="48dp"
+                                    android:saveEnabled="false" />
                             </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
@@ -2145,13 +2080,14 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     app:chipSpacingHorizontal="8dp"
-                                    app:chipSpacingVertical="6dp"
+                                    app:chipSpacingVertical="0dp"
                                     app:selectionRequired="false"
                                     app:singleSelection="false">
 
                                     <com.google.android.material.chip.Chip
                                         android:id="@+id/chip_voice_madhur"
                                         style="@style/Widget.Material3.Chip.Filter"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:checkable="true"
@@ -2170,6 +2106,7 @@
                                     <com.google.android.material.chip.Chip
                                         android:id="@+id/chip_voice_ananya"
                                         style="@style/Widget.Material3.Chip.Filter"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:checkable="true"
@@ -2188,6 +2125,7 @@
                                     <com.google.android.material.chip.Chip
                                         android:id="@+id/chip_voice_swara"
                                         style="@style/Widget.Material3.Chip.Filter"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:checkable="true"
@@ -2206,6 +2144,7 @@
                                     <com.google.android.material.chip.Chip
                                         android:id="@+id/chip_voice_prabhat"
                                         style="@style/Widget.Material3.Chip.Filter"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:checkable="true"
@@ -2224,6 +2163,7 @@
                                     <com.google.android.material.chip.Chip
                                         android:id="@+id/chip_voice_neerja"
                                         style="@style/Widget.Material3.Chip.Filter"
+                                        android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:checkable="true"
@@ -2239,6 +2179,46 @@
                                         app:chipStrokeColor="@color/baba_segmented_stroke"
                                         app:chipStrokeWidth="1dp" />
                                 </com.google.android.material.chip.ChipGroup>
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/azure_single_voice_section"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:visibility="gone">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:labelFor="@+id/btn_single_voice"
+                                    android:text="@string/label_single_voice"
+                                    android:textColor="@color/baba_text_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_single_voice"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:ellipsize="end"
+                                    android:gravity="start|center_vertical"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:paddingStart="12dp"
+                                    android:paddingEnd="12dp"
+                                    android:textColor="@color/baba_text_primary"
+                                    android:textSize="13sp"
+                                    app:cornerRadius="12dp"
+                                    app:icon="@drawable/ic_expand_more"
+                                    app:iconGravity="end"
+                                    app:iconTint="@color/baba_text_secondary"
+                                    app:strokeColor="@color/baba_outline_input"
+                                    app:strokeWidth="1dp" />
                             </LinearLayout>
 
                             <View
@@ -2264,7 +2244,7 @@
                                     android:maxLines="2"
                                     android:textColor="@color/baba_text_secondary"
                                     android:textSize="12sp"
-                                    tools:text="centralindia • 5 random voices • Key OK" />
+                                    tools:text="centralindia · Key saved" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btn_toggle_azure_details"
@@ -2647,11 +2627,12 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             app:chipSpacingHorizontal="8dp"
-                            app:chipSpacingVertical="6dp">
+                            app:chipSpacingVertical="0dp">
 
                             <com.google.android.material.chip.Chip
                                 android:id="@+id/btn_sim_greeting"
                                 style="@style/Widget.Material3.Chip.Assist"
+                                android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="@string/btn_sim_greeting"
@@ -2665,6 +2646,7 @@
                             <com.google.android.material.chip.Chip
                                 android:id="@+id/btn_sim_long"
                                 style="@style/Widget.Material3.Chip.Assist"
+                                android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="@string/btn_sim_long"
@@ -2678,6 +2660,7 @@
                             <com.google.android.material.chip.Chip
                                 android:id="@+id/btn_sim_burst"
                                 style="@style/Widget.Material3.Chip.Assist"
+                                android:textAppearance="@style/TextAppearance.BabaTTS.Chip"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="@string/btn_sim_burst"
@@ -2703,7 +2686,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginEnd="8dp"
                                 android:layout_weight="1"
-                                android:hint="@string/hint_custom_text"
+                                app:hintEnabled="false"
                                 app:boxBackgroundColor="@color/baba_surface_subtle"
                                 app:boxCornerRadiusBottomEnd="12dp"
                                 app:boxCornerRadiusBottomStart="12dp"
@@ -2712,6 +2695,8 @@
 
                                 <com.google.android.material.textfield.TextInputEditText
                                     android:id="@+id/edit_custom_text"
+                                    android:hint="@string/hint_custom_text"
+                                    android:textColorHint="@color/baba_text_secondary"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:imeOptions="actionSend"
@@ -2775,21 +2760,55 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="14dp">
+                        android:padding="16dp">
 
-                        <TextView
-                            android:layout_width="wrap_content"
+                        <LinearLayout
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="@string/appearance_title"
-                            android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
 
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:text="@string/appearance_subtitle"
-                            android:textColor="@color/baba_text_secondary"
-                            android:textSize="12sp" />
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/hero_title"
+                                    android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
+
+                                <TextView
+                                    android:id="@+id/text_overlay_state"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="1dp"
+                                    android:text="@string/hero_status_stopped"
+                                    android:textColor="@color/baba_text_secondary"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_toggle_overlay"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="48dp"
+                                android:minWidth="0dp"
+                                android:paddingStart="14dp"
+                                android:paddingEnd="14dp"
+                                android:text="@string/btn_start_overlay"
+                                android:textColor="@color/baba_accent_text"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/baba_accent_soft"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/baba_primary_soft_border"
+                                app:strokeWidth="1dp" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:id="@+id/preview_stage"
@@ -2797,7 +2816,9 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_preview_stage"
+                            android:theme="@style/ThemeOverlay.Material3.Dark"
                             android:clickable="true"
+                            android:foreground="?attr/selectableItemBackground"
                             android:focusable="true"
                             android:orientation="vertical"
                             android:padding="12dp">
@@ -3134,7 +3155,7 @@
                     <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        app:cardBackgroundColor="@color/baba_card_light"
+                        app:cardBackgroundColor="@color/baba_card"
                         app:cardCornerRadius="12dp"
                         app:cardElevation="0dp"
                         app:strokeColor="@color/baba_card_border"
@@ -3192,17 +3213,6 @@
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <TextView
-                        android:id="@+id/text_licences"
-                        android:layout_width="wrap_content"
-                        android:layout_height="48dp"
-                        android:layout_gravity="center_horizontal"
-                        android:background="?attr/selectableItemBackground"
-                        android:gravity="center"
-                        android:paddingHorizontal="16dp"
-                        android:text="@string/licences_title"
-                        android:textColor="@color/baba_text_secondary"
-                        android:textSize="12sp" />
                 </LinearLayout>
             </ScrollView>
         </LinearLayout>

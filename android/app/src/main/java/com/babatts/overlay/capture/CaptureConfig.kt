@@ -239,10 +239,10 @@ enum class CameraPipCorner(
     val posX: Float,
     val posY: Float
 ) {
-    TOP_LEFT("top_left", "Top-L", 0f, 0f),
-    TOP_RIGHT("top_right", "Top-R", 1f, 0f),
-    BOTTOM_LEFT("bottom_left", "Bot-L", 0f, 1f),
-    BOTTOM_RIGHT("bottom_right", "Bot-R", 1f, 1f),
+    TOP_LEFT("top_left", "Top left", 0f, 0f),
+    TOP_RIGHT("top_right", "Top right", 1f, 0f),
+    BOTTOM_LEFT("bottom_left", "Bottom left", 0f, 1f),
+    BOTTOM_RIGHT("bottom_right", "Bottom right", 1f, 1f),
     CUSTOM("custom", "Custom", 1f, 0f);
 
     companion object {
@@ -419,9 +419,7 @@ object CaptureConfig {
         orientation: CaptureOrientation,
         quality: CaptureQuality,
         bitrate: CaptureBitrate,
-        fit: FrameFit,
-        micEnabled: Boolean,
-        duckingEnabled: Boolean
+        fit: FrameFit
     ): String {
         val bitrateToken = if (bitrate.isAdaptive) {
             val effectiveBps = bitrate.effectiveBps(quality)
@@ -435,19 +433,17 @@ object CaptureConfig {
             bitrate.chipLabel
         }
         val fitToken = if (fit == FrameFit.FILL) "Fill" else "Fit"
-        val micToken = if (micEnabled) "Mic On" else "Mic Off"
-        val duckToken = if (duckingEnabled) "Duck On" else "Duck Off"
-        return "${orientation.shortName} · ${quality.shortName} · $bitrateToken · $fitToken · $micToken · $duckToken"
+        return "${orientation.shortName} · ${quality.shortName} · $bitrateToken · $fitToken"
     }
 
     /** The one name for a running session, shared by the Go Live card and the notification. */
     fun sessionTitle(status: CaptureStatus): String = when (status.state) {
-        CaptureState.RECORDING -> "RECORDING"
-        CaptureState.LIVE -> if (status.youtubeBroadcast) "LIVE ON YOUTUBE" else "STREAMING"
-        CaptureState.RECONNECTING -> "RECONNECTING…"
+        CaptureState.RECORDING -> "Recording"
+        CaptureState.LIVE -> if (status.youtubeBroadcast) "Live on YouTube" else "Streaming"
+        CaptureState.RECONNECTING -> "Reconnecting…"
         CaptureState.PREPARING ->
-            if (status.mode?.includesStream == true) "GOING LIVE…" else "STARTING RECORDING…"
-        else -> "READY"
+            if (status.mode?.includesStream == true) "Going live…" else "Starting recording…"
+        else -> "Ready"
     }
 
     /**

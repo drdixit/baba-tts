@@ -3,9 +3,10 @@
     <!-- Mascot-Derived Brand Palette (Baba Cyan #00A2E8 + Cerulean #005174 + Ink #0B1320) -->
     <color name="baba_brand_cyan">#00A2E8</color>
     <color name="baba_primary">#0077B6</color>
+    <color name="baba_on_primary">#FFFFFF</color>
     <color name="baba_primary_dark">#005174</color>
     <color name="baba_primary_soft">#E0F4FF</color>
-    <color name="baba_primary_soft_border">#8DD6FA</color>
+    <color name="baba_primary_soft_border">#3F9CCB</color>
     <color name="baba_ink">#0B1320</color>
 
     <!-- Unified Secondary Action Accent -->
@@ -23,28 +24,34 @@
 
     <!-- Healthy & Warning Semantic States -->
     <color name="baba_warning_bg">#FFFBEB</color>
-    <color name="baba_warning_border">#FCD34D</color>
+    <color name="baba_warning_border">#C27803</color>
     <color name="baba_warning_text">#92400E</color>
     <color name="baba_green">#059669</color>
     <color name="baba_green_soft">#ECFDF5</color>
     <color name="baba_green_text">#065F46</color>
 
     <!-- Cool Sky-Slate Studio Surface Ladder -->
-    <color name="baba_bg_light">#F2F8FC</color>
-    <color name="baba_card_light">#FFFFFF</color>
+    <color name="baba_bg">#F2F8FC</color>
+    <color name="baba_card">#FFFFFF</color>
     <color name="baba_card_border">#D8E6F2</color>
     <color name="baba_surface_subtle">#F7FBFF</color>
     <color name="baba_surface_inset">#EBF3F9</color>
     <color name="baba_chrome_bg">#FFFFFF</color>
     <color name="baba_divider">#D8E6F2</color>
-    <color name="baba_outline_input">#7692AC</color>
+    <color name="baba_meter_track">#B4C9DC</color>
+    <color name="baba_outline_input">#6B87A2</color>
+
+    <!-- Always-dark preview stages, same in both themes -->
+    <color name="baba_stage_line">#8DD6FA</color>
+    <color name="baba_stage_muted">#52637A</color>
 
     <!-- Frosted Glass Overlay Fallback -->
     <color name="baba_overlay_bg">#0A1936</color>
-    <color name="baba_overlay_border">#668DD6FA</color>
 
     <!-- High-Contrast Ink Typography -->
     <color name="baba_text_primary">#0B1320</color>
     <color name="baba_text_secondary">#475569</color>
     <color name="baba_text_muted">#52637A</color>
+    <color name="baba_dialog">#FFFFFF</color>
+    <color name="baba_control_bg">#FFFFFF</color>
 </resources>

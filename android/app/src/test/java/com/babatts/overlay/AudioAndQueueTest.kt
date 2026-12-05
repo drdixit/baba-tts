@@ -1342,18 +1342,8 @@ class AudioAndQueueTest {
         assertFalse(first.isNetworkConnectionRequired)
         assertFalse(second.isNetworkConnectionRequired)
 
-        assertEquals(
-            "centralindia • 5 random voices • No key",
-            MainActivity.formatAzureSummary("centralindia", "hi-IN-MadhurNeural", "", true, AzureTtsClient.DEFAULT_VOICE_POOL)
-        )
-        assertEquals(
-            "centralindia • hi-IN-SwaraNeural • Key OK",
-            MainActivity.formatAzureSummary("centralindia", "hi-IN-SwaraNeural", "abc", false, AzureTtsClient.DEFAULT_VOICE_POOL)
-        )
-        assertEquals(
-            "centralindia • hi-IN-MadhurNeural (fallback) • No key",
-            MainActivity.formatAzureSummary("centralindia", "hi-IN-MadhurNeural", "", true, emptyList())
-        )
+        assertEquals("centralindia · No key", MainActivity.formatAzureSummary("centralindia", ""))
+        assertEquals("centralindia · Key saved", MainActivity.formatAzureSummary("centralindia", "abc"))
     }
 
     @Test

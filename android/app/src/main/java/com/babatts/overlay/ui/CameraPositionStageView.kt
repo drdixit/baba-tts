@@ -64,20 +64,20 @@ class CameraPositionStageView @JvmOverloads constructor(
     private val stageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * density
-        color = ContextCompat.getColor(context, R.color.baba_primary_soft_border)
+        color = ContextCompat.getColor(context, R.color.baba_stage_line)
         alpha = 90
     }
 
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
-        color = ContextCompat.getColor(context, R.color.baba_primary_soft_border)
+        color = ContextCompat.getColor(context, R.color.baba_stage_line)
         alpha = 40
     }
 
     private val hudHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = ContextCompat.getColor(context, R.color.baba_text_muted)
+        color = ContextCompat.getColor(context, R.color.baba_stage_muted)
         alpha = 70
     }
 
@@ -101,8 +101,7 @@ class CameraPositionStageView @JvmOverloads constructor(
     }
 
     private val stageLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.baba_primary_soft_border)
-        alpha = 150
+        color = ContextCompat.getColor(context, R.color.baba_stage_line)
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10f, resources.displayMetrics)
         textAlign = Paint.Align.CENTER
     }
@@ -213,7 +212,7 @@ class CameraPositionStageView @JvmOverloads constructor(
             hudHintPaint
         )
 
-        val stageCaption = if (orientation.isVertical) "9:16 STREAM · DRAG CAM" else "16:9 STREAM · DRAG CAM"
+        val stageCaption = if (orientation.isVertical) "9:16 · Drag to move" else "16:9 · Drag to move"
         canvas.drawText(
             stageCaption,
             stageRect.centerX(),

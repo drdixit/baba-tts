@@ -620,7 +620,7 @@ class ScreenCaptureService : Service() {
             }
 
             val recordingReadyText = withFallbackNotice(
-                "Recording (${videoConfig.width}x${videoConfig.height})",
+                "${videoConfig.width}×${videoConfig.height}",
                 fallbackNotice
             )
             val bothConnectingText = withFallbackNotice(

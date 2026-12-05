@@ -29,6 +29,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.format.Formatter
 import android.speech.tts.TextToSpeech
 import android.view.View
 import android.view.ViewGroup
@@ -40,7 +41,6 @@ import android.widget.Toast
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
@@ -69,6 +69,12 @@ import com.babatts.overlay.capture.youtube.YouTubeErrorReason
 import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
 import com.babatts.overlay.capture.youtube.YouTubeLiveApi
 import com.babatts.overlay.databinding.ActivityMainBinding
+import com.babatts.overlay.databinding.DialogSettingsBinding
+import com.babatts.overlay.databinding.DialogUpdateProgressBinding
+import com.babatts.overlay.update.AppUpdater
+import com.babatts.overlay.update.ReleaseInfo
+import com.babatts.overlay.update.UpdateEvents
+import com.babatts.overlay.update.UpdateException
 import com.babatts.overlay.service.FloatingOverlayService
 import com.babatts.overlay.tts.AzureTtsClient
 import com.babatts.overlay.tts.BabaSpeechEngine
@@ -81,6 +87,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import okhttp3.Call
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -113,6 +120,8 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_ACTIVE_TAB = "state_active_tab"
         private const val STATE_CAPTURE_ADVANCED_EXPANDED = "state_capture_advanced_expanded"
         private const val STATE_PREVIEW_THEME_INDEX = "state_preview_theme_index"
+        private const val STATE_LOOKUP_ERROR = "state_lookup_error"
+        private const val STATE_YT_AUTH_ERROR = "state_yt_auth_error"
         private const val STATE_AZURE_CONFIG_EXPANDED = "state_azure_config_expanded"
 
         /** Opened from the capture notification: ask before ending the stream. */
@@ -125,24 +134,9 @@ class MainActivity : AppCompatActivity() {
         /** Differs after process death, so a start request saved by a dead process is not restored. */
         private val PROCESS_TOKEN: String = java.util.UUID.randomUUID().toString()
 
-        internal fun formatAzureSummary(
-            region: String,
-            fallbackVoice: String,
-            key: String,
-            randomEnabled: Boolean,
-            selectedPoolVoices: List<String>
-        ): String {
+        internal fun formatAzureSummary(region: String, key: String): String {
             val cleanRegion = region.trim().ifEmpty { AzureTtsClient.DEFAULT_REGION }
-            val cleanFallback = fallbackVoice.trim().ifEmpty { AzureTtsClient.DEFAULT_VOICE }
-            val cleanPool = AzureTtsClient.sanitizeVoiceList(selectedPoolVoices)
-            val keyState = if (key.isNotBlank()) "Key OK" else "No key"
-            val voiceDesc = when {
-                !randomEnabled -> cleanFallback
-                cleanPool.isEmpty() -> "$cleanFallback (fallback)"
-                cleanPool.size == 1 -> cleanPool[0]
-                else -> "${cleanPool.size} random voices"
-            }
-            return "$cleanRegion • $voiceDesc • $keyState"
+            return "$cleanRegion · ${if (key.isNotBlank()) "Key saved" else "No key"}"
         }
     }
 
@@ -186,6 +180,27 @@ class MainActivity : AppCompatActivity() {
 
     private val lookupExecutor = Executors.newSingleThreadExecutor()
     private val youtubeApiExecutor = Executors.newSingleThreadExecutor()
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    /** The update check or download in progress, if any. */
+    @Volatile private var updater: AppUpdater? = null
+    private val updateEventsListener = object : UpdateEvents.Listener {
+        override fun onUpdateConfirm(intent: Intent) {
+            // Installing closes the app, which would end a recording or stream started meanwhile.
+            if (isCaptureActive()) {
+                showUpdateMessage(getString(R.string.update_busy))
+                return
+            }
+            try {
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: RuntimeException) {
+                showUpdateError(R.string.update_error_install)
+            }
+        }
+
+        override fun onUpdateFailure(messageRes: Int) = showUpdateError(messageRes)
+    }
+    /** Shown again once the user returns from allowing installs, so they tap Update now themselves. */
+    private var updateAwaitingPermission: ReleaseInfo? = null
     private val youTubeLiveApi = YouTubeLiveApi()
     private val lookupClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -578,18 +593,30 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_CAPTURE_ADVANCED_EXPANDED, isCaptureAdvancedExpanded)
         outState.putInt(STATE_PREVIEW_THEME_INDEX, previewThemeIndex)
         outState.putBoolean(STATE_AZURE_CONFIG_EXPANDED, isAzureConfigExpanded)
+        outState.putStringArray(STATE_LOOKUP_ERROR, standaloneLookupError?.let { arrayOf(it.first, it.second) })
+        outState.putString(STATE_YT_AUTH_ERROR, ytAuthErrorMessage)
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        // Before the base context is built, so the first frame already has the right theme.
+        AppTheme.apply(newBase)
+        super.attachBaseContext(newBase)
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        // After the fields get their text back: editing the channel clears its error.
+        savedInstanceState.getStringArray(STATE_LOOKUP_ERROR)?.let { standaloneLookupError = it[0] to it[1] }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Enforce Light Mode strictly across the app controller
-        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
-
         super.onCreate(savedInstanceState)
         savedInstanceState?.let {
             activeTabIndex = it.getInt(STATE_ACTIVE_TAB, TAB_GO_LIVE).coerceIn(TAB_GO_LIVE, TAB_OVERLAY)
             isCaptureAdvancedExpanded = it.getBoolean(STATE_CAPTURE_ADVANCED_EXPANDED, false)
             previewThemeIndex = it.getInt(STATE_PREVIEW_THEME_INDEX, 0)
             isAzureConfigExpanded = it.getBoolean(STATE_AZURE_CONFIG_EXPANDED, false)
+            ytAuthErrorMessage = it.getString(STATE_YT_AUTH_ERROR)
             pendingCaptureStartAfterMic = it.getBoolean(STATE_PENDING_CAPTURE_AFTER_MIC, false)
             pendingAudioPermFromMicToggle = it.getBoolean(STATE_PENDING_MIC_FROM_TOGGLE, false)
             pendingCaptureFlowAfterNotification = it.getBoolean(STATE_PENDING_CAPTURE_AFTER_NOTIF, false)
@@ -628,8 +655,10 @@ class MainActivity : AppCompatActivity() {
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+            val light = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK !=
+                Configuration.UI_MODE_NIGHT_YES
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
         }
 
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -698,6 +727,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        UpdateEvents.attach(updateEventsListener)
         if (!isYoutubeReceiverRegistered) {
             ContextCompat.registerReceiver(
                 this,
@@ -720,6 +750,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateAwaitingPermission?.let { release ->
+            updateAwaitingPermission = null
+            if (packageManager.canRequestPackageInstalls()) showUpdateAvailable(release)
+        }
         updateMicControlsUi()
         if (ScreenCaptureManager.hasMicPermission(this)) {
             audioPermissionNeedsSettings = false
@@ -749,6 +783,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        UpdateEvents.detach(updateEventsListener)
         micMeterRunning = false
         mainHandler.removeCallbacks(micMeterTick)
         if (isYoutubeReceiverRegistered) {
@@ -763,8 +798,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // Open dialogs would leak when the activity is rebuilt, e.g. for a theme change.
         stopDialog?.dismiss()
         stopDialog = null
+        openDialog?.dismiss()
+        openDialog = null
         super.onDestroy()
         lookupSeq.incrementAndGet()
         activeLookupCall.getAndSet(null)?.cancel()
@@ -772,8 +810,13 @@ class MainActivity : AppCompatActivity() {
         // shutdown(), not shutdownNow(): let an in-flight request finish so its result handler
         // can clean up (e.g. delete a broadcast created after the activity went away).
         youtubeApiExecutor.shutdown()
+        // A rebuilt screen must never finish an update on its own: the user taps Update again.
+        updater?.cancel()
+        updater = null
+        updateExecutor.shutdownNow()
         lookupClient.dispatcher.cancelAll()
-        lookupClient.connectionPool.evictAll()
+        // Closing a TLS socket writes to the network, which the main thread may not do.
+        Thread { lookupClient.connectionPool.evictAll() }.start()
         lookupClient.dispatcher.executorService.shutdown()
         mainHandler.removeCallbacksAndMessages(null)
         binding.previewOverlayPill.background = null
@@ -985,9 +1028,7 @@ class MainActivity : AppCompatActivity() {
             orientation = getSelectedCaptureOrientation(),
             quality = getSelectedCaptureQuality(),
             bitrate = getSelectedCaptureBitrate(),
-            fit = getSelectedFrameFit(),
-            micEnabled = binding.switchCaptureMic.isChecked,
-            duckingEnabled = binding.switchCaptureDucking.isChecked
+            fit = getSelectedFrameFit()
         )
     }
 
@@ -1004,28 +1045,6 @@ class MainActivity : AppCompatActivity() {
             else ->
                 getString(R.string.helper_capture_bitrate_auto, effectiveMbps, quality.shortName)
         }
-    }
-
-    private fun updateHeaderSubtitle() {
-        val hud = if (FloatingOverlayService.isRunning) "HUD On" else "HUD Off"
-        val capture = if (!ScreenCaptureManager.isSupportedApi()) {
-            getString(R.string.capture_pill_unsupported)
-        } else {
-            val status = ScreenCaptureService.statusFlow.value
-            val serviceActive = ScreenCaptureService.isRunning || status.state.isActive
-            when {
-                captureLaunchInFlight && !serviceActive -> getString(R.string.capture_pill_preparing)
-                status.state == CaptureState.LIVE -> getString(
-                    if (status.youtubeBroadcast) R.string.capture_pill_live else R.string.capture_pill_streaming
-                )
-                status.state == CaptureState.RECORDING -> getString(R.string.capture_pill_recording)
-                status.state == CaptureState.PREPARING -> getString(R.string.capture_pill_preparing)
-                status.state == CaptureState.RECONNECTING -> getString(R.string.capture_pill_reconnecting)
-                !serviceActive && status.state == CaptureState.ERROR -> "Capture Error"
-                else -> "Not live"
-            }
-        }
-        binding.textHeaderSubtitle.text = "$hud · $capture"
     }
 
     private fun migrateLegacySettingsIfNeeded() {
@@ -1119,7 +1138,7 @@ class MainActivity : AppCompatActivity() {
         binding.editAzureRegion.setText(region)
         binding.editAzureVoice.setText(voice)
         binding.editAzureKey.setText(key)
-        updateAzureSummary(region, voice, key, randomVoice, savedPool)
+        updateAzureSummary(region, voice, key)
 
         val savedFontSize = prefs.getString(FloatingOverlayService.PREF_FONT_SIZE, FloatingOverlayService.FONT_SIZE_MEDIUM)
             ?: FloatingOverlayService.FONT_SIZE_MEDIUM
@@ -1210,7 +1229,8 @@ class MainActivity : AppCompatActivity() {
         binding.textRandomVoiceSub.setText(
             if (randomEnabled) R.string.sub_random_voice_on else R.string.sub_random_voice_off
         )
-        binding.azureVoicePoolSection.alpha = if (randomEnabled) 1.0f else 0.72f
+        binding.azureVoicePoolSection.visibility = if (randomEnabled) View.VISIBLE else View.GONE
+        binding.azureSingleVoiceSection.visibility = if (randomEnabled) View.GONE else View.VISIBLE
     }
 
     private fun applyAzureVoicePoolSelectionToUi(selectedVoices: List<String>, randomEnabled: Boolean) {
@@ -1240,24 +1260,47 @@ class MainActivity : AppCompatActivity() {
             ?: AzureTtsClient.DEFAULT_VOICE
         val savedKey = prefs.getString(FloatingOverlayService.PREF_AZURE_KEY, AzureTtsClient.DEFAULT_KEY)
             ?: AzureTtsClient.DEFAULT_KEY
-        updateAzureSummary(savedRegion, savedFallbackVoice, savedKey, randomEnabled, selectedVoices)
+        updateAzureSummary(savedRegion, savedFallbackVoice, savedKey)
         broadcastConfigUpdate(includeAzureFields = false)
     }
 
-    private fun updateAzureSummary(
-        region: String,
-        voice: String,
-        key: String,
-        randomEnabled: Boolean = binding.switchRandomVoice.isChecked,
-        selectedVoices: List<String> = getSelectedAzurePoolVoices()
-    ) {
-        binding.textAzureSummary.text = formatAzureSummary(
-            region = region,
-            fallbackVoice = voice,
-            key = key,
-            randomEnabled = randomEnabled,
-            selectedPoolVoices = selectedVoices
-        )
+    private fun updateAzureSummary(region: String, voice: String, key: String) {
+        binding.textAzureSummary.text = formatAzureSummary(region, key)
+        binding.btnSingleVoice.text =
+            azureVoiceChips().firstOrNull { (_, id) -> id == voice }?.first?.text ?: voice
+    }
+
+    private fun savedAzureVoice(): String =
+        prefs.getString(FloatingOverlayService.PREF_AZURE_VOICE, null)?.ifBlank { null }
+            ?: AzureTtsClient.DEFAULT_VOICE
+
+    private fun pickSingleVoice() {
+        val current = savedAzureVoice()
+        // A custom voice ID saved in Azure settings stays selectable.
+        val options = azureVoiceChips().map { (chip, id) -> id to chip.text }
+            .let { known -> if (known.any { it.first == current }) known else known + (current to current) }
+        openDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.label_single_voice)
+            .setSingleChoiceItems(
+                options.map { it.second }.toTypedArray(),
+                options.indexOfFirst { it.first == current }
+            ) { dialog, which ->
+                val voice = options[which].first
+                prefs.edit().putString(FloatingOverlayService.PREF_AZURE_VOICE, voice).apply()
+                binding.editAzureVoice.setText(voice)
+                binding.btnSingleVoice.text = options[which].second
+                if (FloatingOverlayService.isRunning) {
+                    // Only the voice: key and region may hold unsaved text.
+                    startService(
+                        Intent(this, FloatingOverlayService::class.java)
+                            .setAction(FloatingOverlayService.ACTION_UPDATE_CONFIG)
+                            .putExtra(FloatingOverlayService.EXTRA_VOICE, voice)
+                    )
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun updateFontStyleCardSelection(selectedStyle: String) {
@@ -1358,6 +1401,7 @@ class MainActivity : AppCompatActivity() {
             openOverlayPermissionSettings()
         }
 
+        binding.previewStage.clipToOutline = true
         binding.previewStage.setOnClickListener {
             applyPreviewTheme(previewThemeIndex + 1)
         }
@@ -1402,6 +1446,8 @@ class MainActivity : AppCompatActivity() {
                 ).show()
             }
         }
+
+        binding.btnSingleVoice.setOnClickListener { pickSingleVoice() }
 
         binding.btnToggleAzureDetails.setOnClickListener {
             isAzureConfigExpanded = !isAzureConfigExpanded
@@ -1473,7 +1519,7 @@ class MainActivity : AppCompatActivity() {
 
             updateAzureSummary(region, voice, key)
             broadcastConfigUpdate(includeAzureFields = true)
-            Toast.makeText(this, "Azure Speech configuration saved!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Azure settings saved", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnToggleOverlay.setOnClickListener {
@@ -1560,6 +1606,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Never collapse the form while the user is in it.
+        binding.editYtChannelId.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && !chatOptionsExpanded) {
+                chatOptionsExpanded = true
+                updateYouTubeStatusUi()
+            }
+        }
+
         binding.editYtChannelId.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 hideKeyboard(binding.editYtChannelId)
@@ -1570,8 +1624,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnYtStartOverlay.setOnClickListener {
+            // Only ever starts; a late second tap must not stop it again.
+            if (!FloatingOverlayService.isRunning && !overlayStartPending) binding.btnToggleOverlay.performClick()
+        }
+
         binding.btnYtMore.setOnClickListener {
             chatOptionsExpanded = !chatOptionsExpanded
+            if (!chatOptionsExpanded) binding.inputLayoutYtChannel.error = null
             updateYouTubeStatusUi()
         }
 
@@ -1586,6 +1646,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnApplyYoutube.setOnClickListener {
+            hideKeyboard(binding.editYtChannelId)
             applyYouTubeSettings(enable = true, startServiceIfStopped = true, showToast = true)
         }
 
@@ -1667,7 +1728,6 @@ class MainActivity : AppCompatActivity() {
             .ifBlank { getString(R.string.status_pill_idle) }
         binding.btnHeaderOverlayStatus.contentDescription =
             getString(R.string.cd_header_overlay_pill, pillLabel)
-        updateHeaderSubtitle()
     }
 
     private fun getSelectedYouTubeChatMode(): String {
@@ -1764,6 +1824,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun focusChannelInput() {
+        binding.editYtChannelId.requestFocus()
+        scrollViewIntoScrollContainer(binding.scrollTabLive, binding.inputLayoutYtChannel)
+    }
+
     private fun applyYouTubeSettings(
         enable: Boolean,
         startServiceIfStopped: Boolean,
@@ -1794,10 +1859,12 @@ class MainActivity : AppCompatActivity() {
             }
             if (enable) {
                 selectTab(TAB_GO_LIVE)
+                chatOptionsExpanded = true
                 binding.inputLayoutYtChannel.error = "Enter a YouTube username, @handle, or Channel ID"
-                binding.editYtChannelId.requestFocus()
             }
             updateYouTubeStatusUi()
+            // The field can only take focus once it is shown.
+            if (enable) focusChannelInput()
             return
         }
 
@@ -1807,8 +1874,10 @@ class MainActivity : AppCompatActivity() {
             binding.switchYoutubeEnabled.isChecked = savedEnabled
             isUpdatingYouTubeUi = false
             selectTab(TAB_GO_LIVE)
+            chatOptionsExpanded = true
             binding.inputLayoutYtChannel.error = "Enter a username, @handle, or UC… Channel ID (no URL)"
-            binding.editYtChannelId.requestFocus()
+            updateYouTubeStatusUi()
+            focusChannelInput()
             return
         }
 
@@ -1882,11 +1951,6 @@ class MainActivity : AppCompatActivity() {
         val activeInput = savedInput.ifEmpty { ownChannelId }
         val effectiveInput = currentFieldText.ifEmpty { activeInput }
         val usesOwn = signedIn && savedInput.isEmpty() && currentFieldText.isEmpty()
-        binding.btnYtMore.visibility = if (signedIn) View.VISIBLE else View.GONE
-        val showDetails = !signedIn || chatOptionsExpanded || !usesOwn
-        binding.ytChatDetails.visibility = if (showDetails) View.VISIBLE else View.GONE
-        binding.btnYtMore.text = getString(if (showDetails) R.string.btn_yt_less else R.string.btn_yt_more)
-        if (signedIn && !usesOwn) binding.btnYtMore.visibility = View.GONE
         binding.btnYtUseMine.visibility = if (signedIn && !usesOwn) View.VISIBLE else View.GONE
         binding.inputLayoutYtChannel.hint = getString(
             if (signedIn) R.string.label_yt_channel else R.string.yt_channel_label_signed_out
@@ -1932,6 +1996,25 @@ class MainActivity : AppCompatActivity() {
             binding.inputLayoutYtChannel.error = standaloneErr
         }
 
+        // Signed in on the own channel, an earlier "enter a channel" error no longer applies.
+        if (usesOwn) binding.inputLayoutYtChannel.error = null
+        val needsChannel = enabled && effectiveInput.isBlank()
+        val detailsForced = (signedIn && !usesOwn) ||
+            needsChannel ||
+            currentFieldText != savedInput ||
+            (binding.inputLayoutYtChannel.error != null && currentFieldText.isNotEmpty())
+        val showDetails = chatOptionsExpanded || detailsForced
+        binding.ytChatDetails.visibility = if (showDetails) View.VISIBLE else View.GONE
+        binding.btnYtMore.visibility = if (detailsForced) View.GONE else View.VISIBLE
+        binding.btnYtMore.text = getString(if (showDetails) R.string.btn_yt_less else R.string.btn_yt_more)
+        // Chat is spoken by the overlay, so offer it where its absence matters.
+        binding.btnYtStartOverlay.visibility =
+            if (enabled && !running && !overlayStartPending && !needsChannel && hasOverlayPermission()) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+
         val pillText: String
         val statusText: String
         val pillBgColor: Int
@@ -1958,12 +2041,11 @@ class MainActivity : AppCompatActivity() {
             pillBgColor = R.color.baba_surface_inset
             pillTextColor = R.color.baba_text_secondary
         } else if (!running) {
-            pillText = getString(R.string.youtube_pill_ready)
-            statusText = getString(
-                if (hasOverlayPermission()) R.string.yt_needs_hud else R.string.yt_needs_permission
-            )
-            pillBgColor = R.color.baba_accent_soft
-            pillTextColor = R.color.baba_accent_text
+            val allowed = hasOverlayPermission()
+            pillText = getString(if (allowed) R.string.youtube_pill_ready else R.string.youtube_pill_error)
+            statusText = getString(if (allowed) R.string.yt_needs_hud else R.string.yt_needs_permission)
+            pillBgColor = if (allowed) R.color.baba_accent_soft else R.color.baba_warning_bg
+            pillTextColor = if (allowed) R.color.baba_accent_text else R.color.baba_warning_text
         } else if (status == null) {
             pillText = getString(R.string.youtube_pill_connecting)
             statusText = "Connecting…"
@@ -2005,6 +2087,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.pillYtStatus.text = pillText
+        // Off, the switch already says it.
+        binding.pillYtStatus.visibility =
+            if (pillText == getString(R.string.youtube_pill_off)) View.GONE else View.VISIBLE
         binding.pillYtStatus.setTextColor(ContextCompat.getColor(this, pillTextColor))
         binding.pillYtStatus.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, pillBgColor))
         val ownTitle = ScreenCaptureManager.loadYouTubeChannelTitle(this).ifBlank { ownChannelId }
@@ -2049,7 +2134,11 @@ class MainActivity : AppCompatActivity() {
         startService(intent)
     }
 
+    private var overlayStartPending = false
+
     private fun startOverlayService() {
+        overlayStartPending = true
+        updateYouTubeStatusUi()
         val engine = if (binding.toggleEngine.checkedButtonId == R.id.btn_engine_azure) {
             BabaSpeechEngine.ENGINE_AZURE
         } else {
@@ -2093,6 +2182,7 @@ class MainActivity : AppCompatActivity() {
             startService(intent)
         }
         mainHandler.postDelayed({
+            overlayStartPending = false
             updateOverlayServiceStatus()
             updateYouTubeStatusUi()
             updateCaptureStatusUi()
@@ -2279,7 +2369,6 @@ class MainActivity : AppCompatActivity() {
             binding.btnBitrate3m.isEnabled = false
             binding.btnBitrate5m.isEnabled = false
             binding.btnBitrate8m.isEnabled = false
-            binding.btnCaptureYtAuth.isEnabled = false
             binding.inputLayoutCaptureBroadcastTitle.isEnabled = false
             binding.editCaptureBroadcastTitle.isEnabled = false
             binding.toggleCapturePrivacy.isEnabled = false
@@ -2292,8 +2381,10 @@ class MainActivity : AppCompatActivity() {
             binding.switchCaptureMic.isEnabled = false
             binding.switchCaptureDucking.isEnabled = false
             binding.sliderStreamTtsVolume.isEnabled = false
+            binding.sliderStreamTtsVolume.alpha = 0.55f
             binding.switchCaptureCamera.isEnabled = false
             binding.btnToggleCapture.isEnabled = false
+            binding.btnToggleCapture.alpha = 0.55f
         }
         syncCameraStageUi()
         updateCaptureBitrateUi()
@@ -2304,7 +2395,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupCaptureCardListeners() {
         binding.btnHeaderOverlayStatus.setOnClickListener {
-            selectTab(TAB_GO_LIVE)
+            selectTab(TAB_OVERLAY)
         }
 
         binding.btnHeaderCaptureStatus.setOnClickListener {
@@ -2347,7 +2438,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnBroadcastCategory.setOnClickListener {
             val categories = BroadcastCategory.entries
-            MaterialAlertDialogBuilder(this)
+            openDialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.label_broadcast_category)
                 .setSingleChoiceItems(
                     categories.map { it.label }.toTypedArray(),
@@ -2364,6 +2455,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnCaptureKeyToggle.setOnClickListener {
             useStreamKey = !useStreamKey
             capturePrepErrorMessage = null
+            ytAuthErrorMessage = null
             updateCaptureYouTubeUi()
             updateCaptureStatusUi()
         }
@@ -2398,20 +2490,9 @@ class MainActivity : AppCompatActivity() {
             updateCaptureStatusUi()
         }
 
-        binding.btnCaptureYtAuth.setOnClickListener {
-            if (!ScreenCaptureManager.isSupportedApi() || ytAuthInFlight || captureLaunchInFlight) {
-                return@setOnClickListener
-            }
-            if (ScreenCaptureManager.isYouTubeSignedIn(this)) {
-                signOutYouTube()
-            } else {
-                startYouTubeSignIn()
-            }
-        }
-
         binding.btnCaptureYtSwitch.setOnClickListener {
             if (ytAuthInFlight || captureLaunchInFlight) return@setOnClickListener
-            MaterialAlertDialogBuilder(this)
+            openDialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.btn_yt_switch_channel)
                 .setMessage(R.string.yt_switch_channel_message)
                 .setPositiveButton(R.string.yt_switch_choose_account) { _, _ -> startYouTubeSignIn() }
@@ -2451,7 +2532,7 @@ class MainActivity : AppCompatActivity() {
             R.string.mic_noise_hint_off, R.string.mic_noise_hint_standard,
             R.string.mic_noise_hint_strong, R.string.mic_noise_hint_unavailable
         )
-        binding.textLicences.setOnClickListener { showLicences() }
+        binding.btnSettings.setOnClickListener { showSettings() }
         binding.switchCaptureMic.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
             if (isChecked && !ScreenCaptureManager.hasMicPermission(this)) {
@@ -2465,7 +2546,6 @@ class MainActivity : AppCompatActivity() {
                     ScreenCaptureManager.updateMicEnabled(this, isChecked, pendingMicRequestId)
                 }
             }
-            updateCaptureAdvancedSummary()
             updateMicControlsUi()
         }
 
@@ -2503,7 +2583,6 @@ class MainActivity : AppCompatActivity() {
         binding.switchCaptureDucking.setOnCheckedChangeListener { _, isChecked ->
             if (!isUpdatingCaptureUi) {
                 ScreenCaptureManager.saveDuckingEnabled(this, isChecked)
-                updateCaptureAdvancedSummary()
             }
         }
 
@@ -2667,7 +2746,7 @@ class MainActivity : AppCompatActivity() {
     private fun needsSignInFirst(mode: CaptureMode): Boolean =
         mode.includesStream && !useStreamKey && !ScreenCaptureManager.isYouTubeSignedIn(this)
 
-    /** Going live with "Read live chat aloud" on brings up the HUD, so nothing else has to be started. */
+    /** Going live with "Read live chat aloud" on brings up the overlay, so nothing else has to be started. */
     private fun shouldStartChatOverlayWith(mode: CaptureMode): Boolean =
         mode.includesStream &&
             !FloatingOverlayService.isRunning &&
@@ -2767,11 +2846,11 @@ class MainActivity : AppCompatActivity() {
             clearExistingBroadcast()
             updateCaptureYouTubeUi()
             updateCaptureStatusUi()
-            dialog.setMessage(R.string.broadcast_none).show()
+            openDialog = dialog.setMessage(R.string.broadcast_none).show()
             return
         }
         val rows = broadcasts.map { getString(R.string.broadcast_row, it.title, describeBroadcast(it)) }
-        dialog.setSingleChoiceItems(
+        openDialog = dialog.setSingleChoiceItems(
             rows.toTypedArray(),
             broadcasts.indexOfFirst { it.id == existingBroadcastId }
         ) { d, which ->
@@ -3184,6 +3263,7 @@ class MainActivity : AppCompatActivity() {
                         ).show()
 
                         useStreamKey = false
+                        chatOptionsExpanded = false
                         YouTubeAuthHelper.sessionToken = finalToken
                         if (channel.id != previousChannelId) clearExistingBroadcast()
                         migrateChatChannel()
@@ -3346,11 +3426,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.captureSignedInSection.visibility = if (signedIn) View.VISIBLE else View.GONE
         binding.btnCaptureYtSwitch.visibility = if (signedIn) View.VISIBLE else View.GONE
-        // Signed out, the main button signs in; this one is only needed in stream-key mode.
-        binding.btnCaptureYtAuth.visibility = if (!signedIn && useStreamKey) View.VISIBLE else View.GONE
-        binding.btnCaptureYtAuth.text = getString(
-            if (ytAuthInFlight) R.string.btn_yt_signing_in else R.string.btn_yt_sign_in
-        )
+        // Signed out, the main button signs in and the stream-key link switches back to it.
+        binding.layoutCaptureYtAccount.visibility =
+            if (!signedIn && useStreamKey) View.GONE else View.VISIBLE
         binding.textCaptureYtAccount.text = if (signedIn) {
             val channelTitle = ScreenCaptureManager.loadYouTubeChannelTitle(this)
                 .ifBlank { ScreenCaptureManager.loadYouTubeChannelId(this) }
@@ -3413,11 +3491,228 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showSettings() {
+        val view = DialogSettingsBinding.inflate(layoutInflater)
+        val buttons = mapOf(
+            AppTheme.SYSTEM to R.id.btn_theme_system,
+            AppTheme.LIGHT to R.id.btn_theme_light,
+            AppTheme.DARK to R.id.btn_theme_dark
+        )
+        view.toggleTheme.check(buttons.getValue(AppTheme.load(this)))
+        view.textVersion.text = getString(R.string.app_version, currentVersionName())
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_title)
+            .setView(view.root)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+        openDialog = dialog
+        view.toggleTheme.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            dialog.dismiss()
+            AppTheme.save(this, buttons.entries.first { it.value == checkedId }.key)
+        }
+        view.rowCheckUpdates.setOnClickListener {
+            dialog.dismiss()
+            checkForUpdates()
+        }
+        view.rowLicences.setOnClickListener {
+            dialog.dismiss()
+            showLicences()
+        }
+    }
+
+    private fun currentVersionName(): String =
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
+    /** Runs [block] on the main thread if this screen is still alive and [job] is still current. */
+    private fun postUpdateResult(job: AppUpdater, block: () -> Unit) = runOnUiThread {
+        if (isFinishing || isDestroyed || updater !== job) return@runOnUiThread
+        block()
+    }
+
+    private fun showUpdateProgress(title: String, job: AppUpdater): DialogUpdateProgressBinding {
+        val view = DialogUpdateProgressBinding.inflate(layoutInflater)
+        openDialog?.dismiss()
+        openDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(view.root)
+            .setCancelable(false)
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                job.cancel()
+                if (updater === job) updater = null
+            }
+            .show()
+        return view
+    }
+
+    /** Asks GitHub for a newer release. Only ever runs because the user tapped Check for updates. */
+    private fun checkForUpdates() {
+        if (updater != null) return
+        val job = AppUpdater()
+        updater = job
+        val current = currentVersionName()
+        showUpdateProgress(getString(R.string.update_checking), job)
+        val progressDialog = openDialog
+        updateExecutor.execute {
+            val result = runCatching { job.findUpdate(current) }
+            postUpdateResult(job) {
+                updater = null
+                dismissUpdateProgress(progressDialog)
+                result.onSuccess { release ->
+                    if (release == null) showUpdateMessage(getString(R.string.update_up_to_date, current))
+                    else showUpdateAvailable(release)
+                }.onFailure { showUpdateError(it, R.string.update_error_check) }
+            }
+        }
+    }
+
+    private fun showUpdateAvailable(release: ReleaseInfo) {
+        val notes = release.notes
+            .replace("**", "")
+            .lines()
+            .joinToString("\n") { it.trimStart('#', ' ').ifEmpty { it } }
+            .trim()
+            .let { if (it.length > 1500) it.take(1500).trimEnd() + "…" else it }
+        val body = getString(
+            R.string.update_available_body,
+            currentVersionName(),
+            Formatter.formatShortFileSize(this, release.apkSize)
+        )
+        openDialog?.dismiss()
+        openDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.update_available_title, release.version))
+            .setMessage(if (notes.isEmpty()) body else "$body\n\n$notes")
+            .setPositiveButton(R.string.update_now) { _, _ -> startUpdate(release) }
+            .setNegativeButton(R.string.update_later, null)
+            .show()
+    }
+
+    /** Downloads, checks and installs [release]. Only ever runs because the user tapped Update now. */
+    private fun startUpdate(release: ReleaseInfo) {
+        if (updater != null) return
+        if (isCaptureActive()) {
+            showUpdateMessage(getString(R.string.update_busy))
+            return
+        }
+        if (!packageManager.canRequestPackageInstalls()) {
+            openDialog?.dismiss()
+            openDialog = MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.update_permission_title)
+                .setMessage(R.string.update_permission_body)
+                .setPositiveButton(R.string.update_open_settings) { _, _ ->
+                    updateAwaitingPermission = release
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        )
+                    } catch (e: ActivityNotFoundException) {
+                        updateAwaitingPermission = null
+                        showUpdateError(R.string.update_error_install)
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
+        val job = AppUpdater()
+        updater = job
+        val view = showUpdateProgress(getString(R.string.update_downloading, release.version), job)
+        val progressDialog = openDialog
+        view.progressUpdate.isIndeterminate = false
+        view.progressUpdate.max = 1000
+        val totalText = Formatter.formatShortFileSize(this, release.apkSize)
+        view.textUpdateProgress.text = getString(R.string.update_progress, Formatter.formatShortFileSize(this, 0), totalText)
+        val app = applicationContext
+        val updateDir = File(cacheDir, "updates")
+        updateExecutor.execute {
+            var lastStep = -1
+            val result = runCatching {
+                val apk = job.download(release, updateDir) { done, total ->
+                    val step = (done * 1000 / total).toInt()
+                    if (step != lastStep) {
+                        lastStep = step
+                        postUpdateResult(job) {
+                            view.progressUpdate.setProgressCompat(step, false)
+                            view.textUpdateProgress.text = getString(
+                                R.string.update_progress,
+                                Formatter.formatShortFileSize(this, done),
+                                totalText
+                            )
+                        }
+                    }
+                }
+                postUpdateResult(job) {
+                    // Material can't switch a visible bar to indeterminate; keep it full instead.
+                    view.progressUpdate.setProgressCompat(1000, false)
+                    view.textUpdateProgress.setText(R.string.update_verifying)
+                }
+                try {
+                    AppUpdater.verifyApk(app, apk)
+                    // Last chance to back out: the user cancelled, or this screen went away.
+                    if (job.isCancelled || updater !== job || isDestroyed) {
+                        throw UpdateException(R.string.update_cancelled)
+                    }
+                    AppUpdater.install(app, apk, job)
+                } finally {
+                    apk.delete()
+                }
+            }
+            postUpdateResult(job) {
+                updater = null
+                dismissUpdateProgress(progressDialog)
+                result.onFailure { showUpdateError(it, R.string.update_error_download) }
+            }
+        }
+    }
+
+    /** Closes only the progress dialog: an installer error may already be showing on top of it. */
+    private fun dismissUpdateProgress(progressDialog: androidx.appcompat.app.AlertDialog?) {
+        progressDialog?.dismiss()
+        if (openDialog === progressDialog) openDialog = null
+    }
+
+    private fun showUpdateError(error: Throwable, @androidx.annotation.StringRes fallback: Int) {
+        val res = (error as? UpdateException)?.messageRes ?: fallback
+        if (res == R.string.update_cancelled) return
+        showUpdateError(res)
+    }
+
+    private fun showUpdateError(@androidx.annotation.StringRes messageRes: Int) {
+        if (messageRes == R.string.update_cancelled) return
+        openDialog?.dismiss()
+        openDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_failed_title)
+            .setMessage(messageRes)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun showUpdateMessage(message: String) {
+        openDialog?.dismiss()
+        openDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_check)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    /** Whichever app dialog is showing, apart from [stopDialog]. */
+    private var openDialog: androidx.appcompat.app.AlertDialog? = null
+
     private fun showLicences() {
-        val text = resources.openRawResource(R.raw.rnnoise_license).bufferedReader().use { it.readText() }
-        MaterialAlertDialogBuilder(this)
+        fun read(id: Int) = resources.openRawResource(id).bufferedReader().use { it.readText() }
+        openDialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.licences_title)
-            .setMessage(getString(R.string.licences_rnnoise_intro) + "\n\n" + text)
+            .setMessage(
+                listOf(
+                    getString(R.string.licences_rnnoise_intro),
+                    read(R.raw.rnnoise_license),
+                    getString(R.string.licences_apache_intro),
+                    read(R.raw.apache_license),
+                    getString(R.string.licences_mit_intro),
+                    read(R.raw.mit_licenses)
+                ).joinToString("\n\n")
+            )
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }
@@ -3494,16 +3789,10 @@ class MainActivity : AppCompatActivity() {
             binding.pillCaptureStatus.setTextColor(ContextCompat.getColor(this, R.color.baba_warning_text))
             binding.pillCaptureStatus.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.baba_warning_bg))
-            val unsupportedText = getString(R.string.capture_pill_unsupported)
-            binding.pillHeaderCaptureStatus.text = unsupportedText
-            binding.pillHeaderCaptureStatus.setTextColor(ContextCompat.getColor(this, R.color.baba_warning_text))
-            binding.pillHeaderCaptureStatus.backgroundTintList =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.baba_warning_bg))
-            binding.btnHeaderCaptureStatus.contentDescription =
-                getString(R.string.cd_header_capture_pill, unsupportedText)
+            // The card says it; the header keeps room for the app name.
+            binding.btnHeaderCaptureStatus.visibility = View.GONE
             binding.textCaptureStatus.text = getString(R.string.capture_status_unsupported)
             binding.btnToggleCapture.text = getString(R.string.btn_start_recording)
-            updateHeaderSubtitle()
             return
         }
 
@@ -3586,17 +3875,26 @@ class MainActivity : AppCompatActivity() {
         binding.pillCaptureStatus.setTextColor(ContextCompat.getColor(this, pillTextColor))
         binding.pillCaptureStatus.backgroundTintList =
             ColorStateList.valueOf(ContextCompat.getColor(this, pillBgColor))
-        // Idle, the title and button already say it all.
+        // Title, timer and button say the rest; the pill stays for errors and for "also recording".
+        val runningBoth = status.state == CaptureState.LIVE && status.mode == CaptureMode.BOTH
+        val isOff = pillText == getString(R.string.capture_pill_off)
         binding.pillCaptureStatus.visibility =
-            if (pillText == getString(R.string.capture_pill_off)) View.GONE else View.VISIBLE
-        binding.pillHeaderCaptureStatus.text = pillText
+            if (runningBoth || pillText == getString(R.string.capture_pill_error)) View.VISIBLE else View.GONE
+        val headerText = if (runningBoth) {
+            getString(if (status.youtubeBroadcast) R.string.capture_pill_live else R.string.capture_pill_streaming)
+        } else {
+            pillText
+        }
+        binding.btnHeaderCaptureStatus.visibility = if (isOff) View.GONE else View.VISIBLE
+        // While something runs, its state matters more than the app name.
+        binding.headerTitle.visibility = if (isOff) View.VISIBLE else View.GONE
+        binding.pillHeaderCaptureStatus.text = headerText
         binding.pillHeaderCaptureStatus.setTextColor(ContextCompat.getColor(this, pillTextColor))
         binding.pillHeaderCaptureStatus.backgroundTintList =
             ColorStateList.valueOf(ContextCompat.getColor(this, pillBgColor))
         binding.btnHeaderCaptureStatus.contentDescription =
-            getString(R.string.cd_header_capture_pill, pillText)
+            getString(R.string.cd_header_capture_pill, headerText)
         updateCaptureAdvancedSummary()
-        updateHeaderSubtitle()
         val selectedMode = getSelectedCaptureMode()
         val streamSelected = selectedMode.includesStream
         val readyHint = getString(
@@ -3629,6 +3927,7 @@ class MainActivity : AppCompatActivity() {
         binding.layoutCaptureStreamDestination.visibility =
             if (!active && streamSelected) View.VISIBLE else View.GONE
         binding.captureVideoSettings.visibility = if (active) View.GONE else View.VISIBLE
+        binding.rowCaptureDucking.visibility = if (active) View.GONE else View.VISIBLE
         binding.textCaptureStatus.text = when {
             captureLaunchInFlight && !active -> getString(
                 if (preparingYoutubeBroadcast && !useExistingBroadcast) R.string.capture_status_creating_broadcast
@@ -3724,6 +4023,12 @@ class MainActivity : AppCompatActivity() {
         binding.btnPickBroadcast.isEnabled = enableInputs
         binding.btnBroadcastCategory.isEnabled = enableInputs
         binding.btnCaptureKeyToggle.isEnabled = enableInputs
+        listOf(
+            binding.toggleBroadcastSource,
+            binding.btnPickBroadcast,
+            binding.btnBroadcastCategory,
+            binding.btnCaptureKeyToggle
+        ).forEach { it.alpha = controlAlpha }
         binding.toggleCaptureFrame.isEnabled = enableInputs
         binding.toggleCaptureFrame.alpha = controlAlpha
         binding.btnCaptureFrameFit.isEnabled = enableInputs
@@ -3743,8 +4048,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnBitrate3m.isEnabled = enableInputs
         binding.btnBitrate5m.isEnabled = enableInputs
         binding.btnBitrate8m.isEnabled = enableInputs
-        binding.btnCaptureYtAuth.isEnabled = enableInputs && !ytAuthInFlight
         binding.btnCaptureYtSwitch.isEnabled = enableInputs && !ytAuthInFlight
+        binding.btnCaptureYtSwitch.alpha = if (binding.btnCaptureYtSwitch.isEnabled) 1f else 0.55f
         binding.inputLayoutCaptureBroadcastTitle.isEnabled = enableInputs
         binding.editCaptureBroadcastTitle.isEnabled = enableInputs
         binding.toggleCapturePrivacy.isEnabled = enableInputs
@@ -3770,7 +4075,6 @@ class MainActivity : AppCompatActivity() {
                 isUpdatingCaptureUi = true
                 binding.switchCaptureMic.isChecked = status.micActive
                 isUpdatingCaptureUi = false
-                updateCaptureAdvancedSummary()
             }
         }
         updateMicControlsUi()
@@ -3795,6 +4099,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.switchCaptureCamera.isEnabled = cameraUiEnabled
         binding.viewCameraStage.isEnabled = cameraUiEnabled
+        binding.cameraConfigContainer.alpha = if (cameraUiEnabled) 1f else 0.55f
         binding.toggleCameraCorner.isEnabled = cameraUiEnabled
         binding.btnCameraCornerTl.isEnabled = cameraUiEnabled
         binding.btnCameraCornerTr.isEnabled = cameraUiEnabled
@@ -3810,6 +4115,7 @@ class MainActivity : AppCompatActivity() {
         syncCameraStageUi(cameraHasFrontHardware)
         // While a start request is in flight, block a second tap (button stays Start/Stop otherwise).
         binding.btnToggleCapture.isEnabled = !captureLaunchInFlight && !ytAuthInFlight
+        binding.btnToggleCapture.alpha = if (binding.btnToggleCapture.isEnabled) 1f else 0.55f
     }
 
     private fun dpToPx(dp: Int): Int {

@@ -1630,7 +1630,7 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.baba_mascot)
-            .setContentTitle("Baba TTS Floating HUD")
+            .setContentTitle("Baba TTS overlay")
             .setContentText("TTS overlay is active")
             .setContentIntent(pendingMain)
             .setOngoing(true)
