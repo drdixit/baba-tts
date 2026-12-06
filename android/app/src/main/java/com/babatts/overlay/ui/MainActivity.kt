@@ -7,6 +7,8 @@ import com.babatts.overlay.capture.MicAudioControls
 import com.babatts.overlay.capture.youtube.YouTubeBroadcastInfo
 import com.babatts.overlay.capture.BroadcastCategory
 import android.Manifest
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -36,7 +38,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ScrollView
 import android.widget.Toast
-import androidx.browser.customtabs.CustomTabsIntent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -79,6 +81,8 @@ import com.babatts.overlay.tts.AzureTtsClient
 import com.babatts.overlay.tts.BabaSpeechEngine
 import com.babatts.overlay.youtube.YouTubeChatPoller
 import com.babatts.overlay.youtube.YouTubeMessageParser
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
@@ -104,7 +108,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_YT_AUTH_IN_FLIGHT = "state_yt_auth_in_flight"
         private const val STATE_YT_PREPARING = "state_yt_preparing"
         private const val STATE_YT_AWAITING_LAUNCHER = "state_yt_awaiting_launcher"
-        private const val STATE_YT_BROWSER_OPEN = "state_yt_browser_open"
+        private const val STATE_YT_PENDING_ACCOUNT_NAME = "state_yt_pending_account_name"
         private const val STATE_YT_PENDING_URL = "state_yt_pending_url"
         private const val STATE_YT_PENDING_BROADCAST = "state_yt_pending_broadcast"
         private const val STATE_YT_PENDING_CREATED_BY_APP = "state_yt_pending_created_by_app"
@@ -124,8 +128,6 @@ class MainActivity : AppCompatActivity() {
 
         /** Opened from the capture notification: ask before ending the stream. */
         const val ACTION_CONFIRM_END_STREAM = "com.babatts.overlay.CONFIRM_END_STREAM"
-        /** Google's sign-in answer, forwarded by YouTubeAuthRedirectActivity. */
-        const val ACTION_YOUTUBE_AUTH_REDIRECT = "com.babatts.overlay.YOUTUBE_AUTH_REDIRECT"
 
         private const val TAB_GO_LIVE = 0
         private const val TAB_VOICE = 1
@@ -218,11 +220,8 @@ class MainActivity : AppCompatActivity() {
     // In-memory only: never persisted to disk.
     @Volatile
     private var ytAccessToken: String? = null
-    /** Google's sign-in page is open in the browser; returning without an answer means cancelled. */
-    private var ytBrowserAuthOpen = false
-    /** Tokens from Google's page, saved only once the channel they belong to is confirmed. */
-    @Volatile
-    private var ytNewSignIn: YouTubeAuthHelper.NewSignIn? = null
+    private var ytAccount: Account? = null
+    private var ytPendingAccount: Account? = null
     private var ytAuthInFlight = false
     private var ytAuthPendingPurpose = YtAuthPurpose.SIGN_IN
     private var ytAuthErrorMessage: String? = null
@@ -370,6 +369,54 @@ class MainActivity : AppCompatActivity() {
         updateCaptureStatusUi()
     }
 
+    private val ytAccountPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        ytAwaitingLauncher = false
+        if (result.resultCode == RESULT_OK) {
+            val name = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim()
+            val type = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE)?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: YouTubeAuthHelper.GOOGLE_ACCOUNT_TYPE
+            if (!name.isNullOrEmpty()) {
+                val picked = Account(name, type)
+                ytPendingAccount = picked
+                authorizeAccount(picked)
+                return@registerForActivityResult
+            }
+        }
+        ytPendingAccount = null
+        handleYouTubeAuthFailure(YouTubeAuthHelper.MSG_CANCELLED)
+    }
+
+    private val ytAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        ytAwaitingLauncher = false
+        if (result.resultCode != RESULT_OK && result.data == null) {
+            ytPendingAccount = null
+            handleYouTubeAuthFailure(YouTubeAuthHelper.MSG_CANCELLED)
+            return@registerForActivityResult
+        }
+        try {
+            val authResult = Identity.getAuthorizationClient(this)
+                .getAuthorizationResultFromIntent(result.data)
+            val token = authResult.accessToken
+            if (token.isNullOrBlank()) {
+                ytPendingAccount = null
+                handleYouTubeAuthFailure("Google sign-in did not return an access token.")
+                return@registerForActivityResult
+            }
+            val resolvedAccount = ytPendingAccount ?: YouTubeAuthHelper.extractAccount(authResult)
+            onYouTubeAccessTokenAcquired(token, fromResolution = true, account = resolvedAccount)
+        } catch (e: ApiException) {
+            ytPendingAccount = null
+            handleYouTubeAuthFailure(YouTubeAuthHelper.mapAuthFailureMessage(e))
+        } catch (e: Exception) {
+            ytPendingAccount = null
+            handleYouTubeAuthFailure(YouTubeAuthHelper.mapAuthFailureMessage(e))
+        }
+    }
+
     private val captureProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -489,7 +536,9 @@ class MainActivity : AppCompatActivity() {
         ytAuthInFlight = state.getBoolean(STATE_YT_AUTH_IN_FLIGHT, false)
         preparingYoutubeBroadcast = state.getBoolean(STATE_YT_PREPARING, false)
         ytAwaitingLauncher = state.getBoolean(STATE_YT_AWAITING_LAUNCHER, false)
-        ytBrowserAuthOpen = state.getBoolean(STATE_YT_BROWSER_OPEN, false)
+        ytPendingAccount = state.getString(STATE_YT_PENDING_ACCOUNT_NAME)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { Account(it, YouTubeAuthHelper.GOOGLE_ACCOUNT_TYPE) }
         pendingYoutubeStreamUrl = state.getString(STATE_YT_PENDING_URL)
         pendingYoutubeBroadcastId = state.getString(STATE_YT_PENDING_BROADCAST)
         pendingBroadcastCreatedByApp = state.getBoolean(STATE_YT_PENDING_CREATED_BY_APP, false)
@@ -500,6 +549,7 @@ class MainActivity : AppCompatActivity() {
             val wasStartingCapture = preparingYoutubeBroadcast ||
                 ytAuthPendingPurpose == YtAuthPurpose.START_CAPTURE
             ytAuthInFlight = false
+            ytPendingAccount = null
             preparingYoutubeBroadcast = false
             if (wasStartingCapture && captureLaunchSeq < 0) {
                 captureLaunchInFlight = false
@@ -555,7 +605,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_YT_AUTH_IN_FLIGHT, ytAuthInFlight)
         outState.putBoolean(STATE_YT_PREPARING, preparingYoutubeBroadcast)
         outState.putBoolean(STATE_YT_AWAITING_LAUNCHER, ytAwaitingLauncher)
-        outState.putBoolean(STATE_YT_BROWSER_OPEN, ytBrowserAuthOpen)
+        outState.putString(STATE_YT_PENDING_ACCOUNT_NAME, ytPendingAccount?.name)
         outState.putString(STATE_YT_PENDING_URL, pendingYoutubeStreamUrl)
         outState.putString(STATE_YT_PENDING_BROADCAST, pendingYoutubeBroadcastId)
         outState.putBoolean(STATE_YT_PENDING_CREATED_BY_APP, pendingBroadcastCreatedByApp)
@@ -648,6 +698,7 @@ class MainActivity : AppCompatActivity() {
         applyEdgeToEdgeInsets()
         updateOverlayPreviewPlacement(resources.configuration)
         prefs = getSharedPreferences(FloatingOverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+        ytAccount = YouTubeAuthHelper.savedAccount(this)
         migrateLegacySettingsIfNeeded()
         migrateChatChannel()
         if (savedInstanceState == null) {
@@ -662,14 +713,12 @@ class MainActivity : AppCompatActivity() {
         applyCaptureAdvancedVisibility()
         applyAzureConfigVisibility()
         if (savedInstanceState == null) handleConfirmEndIntent(intent)
-        handleYouTubeAuthRedirect(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleConfirmEndIntent(intent)
-        handleYouTubeAuthRedirect(intent)
     }
 
     private fun handleConfirmEndIntent(intent: Intent?) {
@@ -732,12 +781,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (ytBrowserAuthOpen) {
-            // Back from Google's page without an answer: treat it as closed. The pending state is
-            // kept, so an answer that still arrives (e.g. from a separate browser) finishes it.
-            ytBrowserAuthOpen = false
-            handleYouTubeAuthFailure(YouTubeAuthHelper.MSG_CANCELLED)
-        }
         updateAwaitingPermission?.let { release ->
             updateAwaitingPermission = null
             if (packageManager.canRequestPackageInstalls()) showUpdateAvailable(release)
@@ -766,7 +809,9 @@ class MainActivity : AppCompatActivity() {
         }
         updatePermissionStatus()
         updateOverlayServiceStatus()
+        ytAccount = YouTubeAuthHelper.savedAccount(this)
         updateYouTubeStatusUi()
+        updateCaptureYouTubeUi()
         updateCaptureStatusUi()
     }
 
@@ -2488,16 +2533,27 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnCaptureYtSwitch.setOnClickListener {
             if (ytAuthInFlight || captureLaunchInFlight || loadingBroadcasts) return@setOnClickListener
+            val options = arrayOf(
+                getString(R.string.yt_switch_choose_account),
+                getString(R.string.yt_switch_clear_login),
+                getString(R.string.yt_switch_use_key)
+            )
             openDialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.yt_switch_channel_title)
-                .setMessage(R.string.yt_switch_channel_message)
-                .setPositiveButton(R.string.yt_switch_choose_account) { _, _ -> startYouTubeSignIn() }
-                .setNeutralButton(R.string.yt_switch_use_key) { _, _ ->
-                    useStreamKey = true
-                    signOutYouTube()
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> startYouTubeSignIn()
+                        1 -> clearYouTubeLogin(switchToKey = false, showToast = true)
+                        2 -> clearYouTubeLogin(switchToKey = true, showToast = false)
+                    }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
+        }
+
+        binding.btnCaptureYtClear.setOnClickListener {
+            if (ytAuthInFlight || captureLaunchInFlight || loadingBroadcasts) return@setOnClickListener
+            clearYouTubeLogin(switchToKey = false, showToast = true)
         }
 
         binding.editCaptureBroadcastTitle.doAfterTextChanged {
@@ -2683,7 +2739,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnToggleCapture.setOnClickListener {
             if (!ScreenCaptureManager.isSupportedApi()) return@setOnClickListener
-            if (captureLaunchInFlight || ytAuthInFlight) return@setOnClickListener
+            if (captureLaunchInFlight || ytAuthInFlight || loadingBroadcasts) return@setOnClickListener
             val currentStatus = ScreenCaptureService.statusFlow.value
             if (ScreenCaptureService.isRunning || currentStatus.state.isActive) {
                 confirmStop()
@@ -2691,9 +2747,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             capturePrepErrorMessage = null
-            // A sign-in page left open earlier must not finish during this capture launch
-            // (e.g. while a permission prompt is up).
-            YouTubeAuthHelper.cancelPendingSignIn(this)
             val mode = getSelectedCaptureMode()
             ScreenCaptureManager.saveMode(this, mode)
             if (needsSignInFirst(mode)) {
@@ -2837,7 +2890,7 @@ class MainActivity : AppCompatActivity() {
                             return@execute
                         }
                         YouTubeAuthHelper.Silent.NeedsSignIn -> {
-                            finish(null, null, "Google sign-in expired. Tap Switch and sign in again.")
+                            finish(null, null, getString(R.string.yt_error_expired_switch))
                             return@execute
                         }
                     }
@@ -2853,7 +2906,7 @@ class MainActivity : AppCompatActivity() {
                     finish(
                         null,
                         null,
-                        if (unauthorized) "Google sign-in expired. Tap Switch and sign in again."
+                        if (unauthorized) getString(R.string.yt_error_expired_switch)
                         else (e as? YouTubeApiException)?.message ?: "Unable to load your broadcasts.",
                         rejectedToken = if (unauthorized) startToken else null
                     )
@@ -3134,8 +3187,6 @@ class MainActivity : AppCompatActivity() {
             updateCaptureStatusUi()
             return
         }
-        // A sign-in page left open earlier must not change the channel during this capture.
-        YouTubeAuthHelper.cancelPendingSignIn(this)
         val mode = getSelectedCaptureMode()
         if (mode.includesStream && ScreenCaptureManager.isYouTubeSignedIn(this)) {
             captureOverlayOffWarning = null
@@ -3164,16 +3215,22 @@ class MainActivity : AppCompatActivity() {
     private fun startYouTubeSignIn() {
         ytAuthErrorMessage = null
         capturePrepErrorMessage = null
+        ytPendingAccount = null
         ytAuthInFlight = true
         ytAuthPendingPurpose = YtAuthPurpose.SIGN_IN
         updateCaptureYouTubeUi()
         updateCaptureStatusUi()
-        // The current channel stays signed in until Google answers with the new one.
-        openGoogleSignInPage()
+        // The current channel stays signed in until the new account's channel is confirmed.
+        launchAccountPicker()
     }
 
-    private fun signOutYouTube() {
+    private fun clearYouTubeLogin(switchToKey: Boolean = false, showToast: Boolean = false) {
+        val tokenToClear = ytAccessToken
+        val accountToRevoke = ytAccount ?: YouTubeAuthHelper.savedAccount(this)
+        useStreamKey = switchToKey
         ytAccessToken = null
+        ytAccount = null
+        ytPendingAccount = null
         ytAuthErrorMessage = null
         capturePrepErrorMessage = null
         pendingYoutubeStreamUrl = null
@@ -3181,43 +3238,59 @@ class MainActivity : AppCompatActivity() {
         pendingBroadcastCreatedByApp = false
         clearExistingBroadcast()
         ScreenCaptureManager.clearYouTubeSignIn(this)
-        YouTubeAuthHelper.signOut(this)
+        YouTubeAuthHelper.clearAllAndRevoke(this, accountToRevoke, tokenToClear)
         if (FloatingOverlayService.isRunning) broadcastConfigUpdate(includeAzureFields = false)
         updateYouTubeStatusUi()
         updateCaptureYouTubeUi()
         updateCaptureStatusUi()
+        if (showToast) {
+            Toast.makeText(this, R.string.yt_clear_login_done, Toast.LENGTH_SHORT).show()
+        }
     }
 
     /**
-     * Gets a token for [purpose]: silently from the stored sign-in when going live, otherwise (or
-     * when that fails) through Google's sign-in page.
+     * Gets a token for [purpose]: silently from the saved account when going live, otherwise (or
+     * when interactive consent is needed) via Google Play Services / system account picker.
      */
-    private fun requestYouTubeAuthorization(purpose: YtAuthPurpose, forceSignInPage: Boolean = false) {
+    private fun requestYouTubeAuthorization(purpose: YtAuthPurpose, forceInteractive: Boolean = false) {
         ytAuthPendingPurpose = purpose
-        if (forceSignInPage || purpose == YtAuthPurpose.SIGN_IN || !YouTubeAuthHelper.hasStoredSignIn(this)) {
-            // Android blocks opening a page while the app is in the background.
-            if (isOnScreen()) openGoogleSignInPage()
+        if (purpose == YtAuthPurpose.SIGN_IN) {
+            if (isOnScreen()) launchAccountPicker()
             else handleYouTubeAuthFailure(getString(R.string.yt_error_left_app))
+            return
+        }
+        val saved = ytAccount ?: YouTubeAuthHelper.savedAccount(this)
+        if (forceInteractive) {
+            if (isOnScreen()) {
+                if (saved != null) authorizeAccount(saved)
+                else launchAccountPicker()
+            } else {
+                handleYouTubeAuthFailure(getString(R.string.yt_error_left_app))
+            }
             return
         }
         try {
             youtubeApiExecutor.execute {
-                val result = YouTubeAuthHelper.silentTokenBlocking(applicationContext)
+                val result = YouTubeAuthHelper.silentTokenBlocking(applicationContext, account = saved)
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     when (result) {
                         is YouTubeAuthHelper.Silent.Token -> {
                             ytAccessToken = result.accessToken
-                            onYouTubeAccessTokenAcquired(result.accessToken, fromResolution = false)
+                            onYouTubeAccessTokenAcquired(result.accessToken, fromResolution = false, account = saved)
                         }
-                        // Still signed in; only the connection failed. Don't open Google's page.
+                        // Still signed in; only the connection failed. Don't prompt.
                         YouTubeAuthHelper.Silent.NetworkError ->
                             handleYouTubeAuthFailure(YouTubeAuthHelper.MSG_NETWORK)
                         is YouTubeAuthHelper.Silent.Failed -> handleYouTubeAuthFailure(result.message)
-                        YouTubeAuthHelper.Silent.NeedsSignIn ->
-                            // Android blocks opening a page while the app is in the background.
-                            if (isOnScreen()) openGoogleSignInPage()
-                            else handleYouTubeAuthFailure(getString(R.string.yt_error_left_app))
+                        YouTubeAuthHelper.Silent.NeedsSignIn -> {
+                            if (isOnScreen()) {
+                                if (saved != null) authorizeAccount(saved)
+                                else launchAccountPicker()
+                            } else {
+                                handleYouTubeAuthFailure(getString(R.string.yt_error_left_app))
+                            }
+                        }
                     }
                 }
             }
@@ -3228,86 +3301,93 @@ class MainActivity : AppCompatActivity() {
 
     private fun isOnScreen(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
-    /** Opens Google's page, where the user picks the account and the YouTube channel. */
-    private fun openGoogleSignInPage() {
-        val uri = YouTubeAuthHelper.beginSignIn(this)
+    /** Opens the system Google account picker listing every Gmail account on the device. */
+    private fun launchAccountPicker() {
         try {
             ytAwaitingLauncher = true
-            ytBrowserAuthOpen = true
-            CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, uri)
-        } catch (_: ActivityNotFoundException) {
-            ytBrowserAuthOpen = false
-            YouTubeAuthHelper.cancelPendingSignIn(this)
-            handleYouTubeAuthFailure(getString(R.string.yt_error_no_browser))
+            ytAccountPickerLauncher.launch(YouTubeAuthHelper.buildAccountPickerIntent())
+        } catch (_: Exception) {
+            // Rare devices without Google's AccountPicker activity fall back to Play Services prompt.
+            ytAwaitingLauncher = false
+            authorizeAccount(account = null, chooseAccount = true)
         }
     }
 
-    private fun handleYouTubeAuthRedirect(intent: Intent?) {
-        if (intent?.action != ACTION_YOUTUBE_AUTH_REDIRECT) return
-        val data = intent.data
-        intent.action = Intent.ACTION_MAIN
-        intent.data = null
-        // Never change the signed-in channel under a running capture.
-        if (ScreenCaptureService.isRunning) return
-        // Only Google's answer to the sign-in we started counts, and only once; anything else
-        // (a stray link, the same answer delivered twice) is ignored quietly.
-        val verifier = YouTubeAuthHelper.claimPendingSignIn(this, data) ?: return
-        val redirect = data ?: return
-        ytBrowserAuthOpen = false
-        // Cleared now: if the activity is recreated during the exchange, the flow resets instead
-        // of waiting forever for a result that went to the old activity.
-        ytAwaitingLauncher = false
-        if (!ytAuthInFlight) {
-            // The flow was reset (e.g. the app restarted); still finish the sign-in the user did.
-            ytAuthInFlight = true
-            ytAuthPendingPurpose = YtAuthPurpose.SIGN_IN
-            ytAuthErrorMessage = null
-            capturePrepErrorMessage = null
-            updateCaptureYouTubeUi()
-            updateCaptureStatusUi()
-        }
-        try {
-            youtubeApiExecutor.execute {
-                try {
-                    val signIn = YouTubeAuthHelper.completeSignInBlocking(redirect, verifier)
-                    mainHandler.post {
-                        // Not revoked: revoking would also end the saved sign-in if it's the same account.
-                        if (isFinishing || isDestroyed) return@post
-                        ytNewSignIn = signIn
-                        onYouTubeAccessTokenAcquired(signIn.accessToken, fromResolution = true)
+    private fun authorizeAccount(account: Account?, chooseAccount: Boolean = false) {
+        Identity.getAuthorizationClient(this)
+            .authorize(YouTubeAuthHelper.buildAuthorizationRequest(account = account, chooseAccount = chooseAccount))
+            .addOnSuccessListener { authResult ->
+                if (isFinishing || isDestroyed) return@addOnSuccessListener
+                if (authResult.hasResolution()) {
+                    val pendingIntent = authResult.pendingIntent
+                    if (pendingIntent != null) {
+                        try {
+                            ytAwaitingLauncher = true
+                            ytAuthLauncher.launch(
+                                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                            )
+                        } catch (e: Exception) {
+                            ytAwaitingLauncher = false
+                            ytPendingAccount = null
+                            handleYouTubeAuthFailure(YouTubeAuthHelper.mapAuthFailureMessage(e))
+                        }
+                    } else {
+                        ytAwaitingLauncher = false
+                        ytPendingAccount = null
+                        handleYouTubeAuthFailure("Google sign-in couldn't open the consent screen.")
                     }
-                } catch (e: Exception) {
-                    val msg = YouTubeAuthHelper.mapAuthFailureMessage(e)
-                    mainHandler.post {
-                        if (!isFinishing && !isDestroyed) handleYouTubeAuthFailure(msg)
+                } else {
+                    ytAwaitingLauncher = false
+                    val token = authResult.accessToken
+                    if (token.isNullOrBlank()) {
+                        ytPendingAccount = null
+                        handleYouTubeAuthFailure("Google sign-in did not return an access token.")
+                    } else {
+                        val resolvedAccount = account ?: YouTubeAuthHelper.extractAccount(authResult)
+                        onYouTubeAccessTokenAcquired(token, fromResolution = false, account = resolvedAccount)
                     }
                 }
             }
-        } catch (_: Exception) {
-            handleYouTubeAuthFailure("Unable to finish YouTube sign-in.")
-        }
+            .addOnFailureListener { e ->
+                if (isFinishing || isDestroyed) return@addOnFailureListener
+                ytAwaitingLauncher = false
+                ytPendingAccount = null
+                handleYouTubeAuthFailure(YouTubeAuthHelper.mapAuthFailureMessage(e))
+            }
+            .addOnCanceledListener {
+                if (isFinishing || isDestroyed) return@addOnCanceledListener
+                ytAwaitingLauncher = false
+                ytPendingAccount = null
+                handleYouTubeAuthFailure(YouTubeAuthHelper.MSG_CANCELLED)
+            }
     }
 
     /** [fromResolution] is true when the token came from Google's consent screen. */
-    private fun onYouTubeAccessTokenAcquired(token: String, fromResolution: Boolean) {
+    private fun onYouTubeAccessTokenAcquired(
+        token: String,
+        fromResolution: Boolean,
+        account: Account?
+    ) {
         when (ytAuthPendingPurpose) {
-            YtAuthPurpose.SIGN_IN -> fetchSignedInChannelInfo(token)
+            YtAuthPurpose.SIGN_IN -> fetchSignedInChannelInfo(token, account)
             // Only suppress another consent prompt if the user just saw one; a silent cached
             // token that turns out dead may still need the consent screen once.
-            YtAuthPurpose.START_CAPTURE ->
+            YtAuthPurpose.START_CAPTURE -> {
+                ytPendingAccount = null
+                ytAccessToken = token
                 prepareYouTubeBroadcastOnWorker(
                     token,
+                    pickedAccount = account,
                     allowInteractiveReauth = !fromResolution && !ytReauthAttempted
                 )
+            }
         }
     }
 
     private fun handleYouTubeAuthFailure(message: String) {
         ytAuthInFlight = false
         ytAwaitingLauncher = false
-        if (ytAuthPendingPurpose == YtAuthPurpose.SIGN_IN) {
-            ytAccessToken = null
-        }
+        ytPendingAccount = null
         if (ytAuthPendingPurpose == YtAuthPurpose.START_CAPTURE) {
             preparingYoutubeBroadcast = false
             captureLaunchInFlight = false
@@ -3320,31 +3400,56 @@ class MainActivity : AppCompatActivity() {
         updateCaptureStatusUi()
     }
 
-    private fun fetchSignedInChannelInfo(initialToken: String) {
-        val newSignIn = ytNewSignIn
-        ytNewSignIn = null
+    private fun fetchSignedInChannelInfo(initialToken: String, account: Account?) {
+        val opGen = YouTubeAuthHelper.currentGeneration()
         try {
             youtubeApiExecutor.execute {
+                var activeGen = opGen
                 try {
                     val (channel, finalToken) = youTubeLiveApi.executeWithAuthRetry(
                         initialToken = initialToken,
                         refreshTokenSilently = { failed ->
-                            // A new sign-in isn't saved yet; a refresh would return the old channel.
-                            if (newSignIn != null) null
-                            else YouTubeAuthHelper.authorizeSilentlyBlocking(applicationContext, failed)
+                            // Don't overwrite the singleton cache before the new channel succeeds.
+                            YouTubeAuthHelper.authorizeSilentlyBlocking(
+                                applicationContext,
+                                failedTokenToClear = failed,
+                                account = account,
+                                updateCache = false
+                            )
                         }
                     ) { token ->
                         youTubeLiveApi.fetchOwnChannel(token)
                     }
-                    // The channel is real: only now does it replace the current sign-in. The
-                    // token and the channel are saved together here, so they always match even
-                    // if the screen closes before the UI update below runs.
+                    // The channel is real: only now does it replace the current sign-in atomically.
                     val previousChannelId = ScreenCaptureManager.loadYouTubeChannelId(applicationContext)
-                    if (newSignIn != null) YouTubeAuthHelper.commitSignIn(applicationContext, newSignIn)
-                    ScreenCaptureManager.saveYouTubeSignIn(applicationContext, channel.id, channel.title)
+                    val previousAccountName = ScreenCaptureManager.loadYouTubeAccountName(applicationContext)
+                    val email = account?.name?.takeIf { it.isNotBlank() }
+                        ?: previousAccountName?.takeIf { channel.id == previousChannelId }
+                    val committedGen = YouTubeAuthHelper.commitSessionTokenIfGeneration(opGen, finalToken, email)
+                    if (committedGen == null) {
+                        mainHandler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            ytAuthInFlight = false
+                            ytPendingAccount = null
+                            updateCaptureYouTubeUi()
+                            updateCaptureStatusUi()
+                        }
+                        return@execute
+                    }
+                    activeGen = committedGen
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
+                        if (committedGen != YouTubeAuthHelper.currentGeneration()) {
+                            ytAuthInFlight = false
+                            ytPendingAccount = null
+                            updateCaptureYouTubeUi()
+                            updateCaptureStatusUi()
+                            return@post
+                        }
+                        ScreenCaptureManager.saveYouTubeSignIn(applicationContext, channel.id, channel.title, email)
                         ytAccessToken = finalToken
+                        ytAccount = email?.let { Account(it, YouTubeAuthHelper.GOOGLE_ACCOUNT_TYPE) }
+                        ytPendingAccount = null
                         ytAuthInFlight = false
                         ytAuthErrorMessage = null
                         capturePrepErrorMessage = null
@@ -3378,13 +3483,17 @@ class MainActivity : AppCompatActivity() {
                         updateCaptureStatusUi()
                     }
                 } catch (e: Exception) {
-                    // An unsaved sign-in is just dropped. Revoking it could also end the saved
-                    // sign-in when the user picked the same account again.
                     val msg = (e as? YouTubeApiException)?.message
                         ?: YouTubeAuthHelper.mapAuthFailureMessage(e)
                     mainHandler.post {
                         if (isFinishing || isDestroyed) return@post
-                        ytAccessToken = null
+                        if (activeGen != YouTubeAuthHelper.currentGeneration()) {
+                            ytAuthInFlight = false
+                            ytPendingAccount = null
+                            updateCaptureYouTubeUi()
+                            updateCaptureStatusUi()
+                            return@post
+                        }
                         handleYouTubeAuthFailure(msg)
                     }
                 }
@@ -3395,8 +3504,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensureTokenAndPrepareYouTubeBroadcast() {
-        // An abandoned "switch channel" page must not change the channel while going live.
-        YouTubeAuthHelper.cancelPendingSignIn(this)
         ytReauthAttempted = false
         preparingYoutubeBroadcast = true
         captureLaunchInFlight = true
@@ -3416,24 +3523,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun prepareYouTubeBroadcastOnWorker(initialToken: String, allowInteractiveReauth: Boolean = true) {
+    private fun prepareYouTubeBroadcastOnWorker(
+        initialToken: String,
+        pickedAccount: Account? = null,
+        allowInteractiveReauth: Boolean = true
+    ) {
+        val opGen = YouTubeAuthHelper.currentGeneration()
         val title = ScreenCaptureManager.loadBroadcastTitle(this)
         val privacy = ScreenCaptureManager.loadBroadcastPrivacy(this)
         val expectedChannelId = ScreenCaptureManager.loadYouTubeChannelId(this)
         val existingStreamId = ScreenCaptureManager.loadYouTubeLiveStreamId(this)
         val pickedBroadcastId = existingBroadcastId?.takeIf { useExistingBroadcast }
-        val newSignIn = ytNewSignIn
-        ytNewSignIn = null
+        val savedAcct = ytAccount ?: YouTubeAuthHelper.savedAccount(applicationContext)
+        val effectiveAcct = savedAcct ?: pickedAccount
 
         try {
             youtubeApiExecutor.execute {
-                // Why the last silent refresh failed: a lost connection must not open Google's page.
+                var activeGen = opGen
+                // Why the last silent refresh failed: a lost connection must not prompt.
                 var refreshFailure: YouTubeAuthHelper.Silent? = null
                 val refreshSilently: (String) -> String? = { failed ->
-                    when (val r = YouTubeAuthHelper.silentTokenBlocking(applicationContext, failed)) {
+                    when (val r = YouTubeAuthHelper.silentTokenBlocking(applicationContext, failed, effectiveAcct, updateCache = false)) {
                         is YouTubeAuthHelper.Silent.Token -> {
                             refreshFailure = null
-                            ytAccessToken = r.accessToken
                             r.accessToken
                         }
                         else -> {
@@ -3446,22 +3558,33 @@ class MainActivity : AppCompatActivity() {
                     // Never go live on a channel other than the one shown on the card.
                     val (channel, verifiedToken) = youTubeLiveApi.executeWithAuthRetry(
                         initialToken = initialToken,
-                        refreshTokenSilently = { failed ->
-                            if (newSignIn != null) null else refreshSilently(failed)
-                        }
+                        refreshTokenSilently = refreshSilently
                     ) { token -> youTubeLiveApi.fetchOwnChannel(token) }
                     if (channel.id != expectedChannelId) {
-                        // A different channel is a different Google identity, so revoking this
-                        // unused sign-in can't touch the saved one.
-                        newSignIn?.let { YouTubeAuthHelper.discardSignIn(it) }
                         throw YouTubeApiException(
                             reason = YouTubeErrorReason.API_ERROR,
                             message = getString(R.string.yt_channel_mismatch, channel.title)
                         )
                     }
-                    // A new sign-in for the same channel replaces the old one only now.
-                    if (newSignIn != null) YouTubeAuthHelper.commitSignIn(applicationContext, newSignIn)
-                    ytAccessToken = verifiedToken
+                    val confirmedEmail = effectiveAcct?.name?.takeIf { it.isNotBlank() }
+                    val committedGen = YouTubeAuthHelper.commitSessionTokenIfGeneration(
+                        opGen,
+                        verifiedToken,
+                        confirmedEmail
+                    )
+                    if (committedGen == null) {
+                        ytResultHandler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            ytAuthInFlight = false
+                            preparingYoutubeBroadcast = false
+                            captureLaunchInFlight = false
+                            ytPendingAccount = null
+                            updateCaptureYouTubeUi()
+                            updateCaptureStatusUi()
+                        }
+                        return@execute
+                    }
+                    activeGen = committedGen
                     val refresh: (String) -> String? = refreshSilently
                     val prepared = if (pickedBroadcastId != null) {
                         youTubeLiveApi.prepareExistingBroadcast(verifiedToken, refresh, pickedBroadcastId)
@@ -3473,17 +3596,40 @@ class MainActivity : AppCompatActivity() {
                             title = title,
                             privacyStatus = privacy,
                             onStreamCreated = { newStreamId ->
-                                ScreenCaptureManager.saveYouTubeLiveStreamId(applicationContext, newStreamId)
+                                if (committedGen == YouTubeAuthHelper.currentGeneration()) {
+                                    ScreenCaptureManager.saveYouTubeLiveStreamId(applicationContext, newStreamId)
+                                }
                             }
                         )
                     }
                     ytResultHandler.post {
-                        if (isFinishing || isDestroyed) {
+                        if (isFinishing || isDestroyed || committedGen != YouTubeAuthHelper.currentGeneration()) {
                             // Nobody will stream to it; remove it so it doesn't linger as "upcoming".
                             if (pickedBroadcastId == null) {
                                 deleteBroadcastDetached(applicationContext, prepared.broadcastId)
                             }
+                            if (!isFinishing && !isDestroyed) {
+                                ytAuthInFlight = false
+                                preparingYoutubeBroadcast = false
+                                captureLaunchInFlight = false
+                                ytPendingAccount = null
+                                updateCaptureYouTubeUi()
+                                updateCaptureStatusUi()
+                            }
                             return@post
+                        }
+                        if (savedAcct == null && confirmedEmail != null) {
+                            ScreenCaptureManager.saveYouTubeSignIn(
+                                applicationContext,
+                                channel.id,
+                                channel.title,
+                                confirmedEmail
+                            )
+                        }
+                        ytAccessToken = verifiedToken
+                        if (ytAccount == null && confirmedEmail != null) {
+                            ytAccount = Account(confirmedEmail, YouTubeAuthHelper.GOOGLE_ACCOUNT_TYPE)
+                            updateCaptureYouTubeUi()
                         }
                         if (!isOnScreen()) {
                             // The screen-share prompt can't open from the background.
@@ -3512,7 +3658,7 @@ class MainActivity : AppCompatActivity() {
                         ?: "Failed to create YouTube broadcast."
                     var unauthorized = (e as? YouTubeApiException)?.reason == YouTubeErrorReason.UNAUTHORIZED
                     if (unauthorized) {
-                        // Still signed in; only the refresh failed. Show why instead of Google's page.
+                        // Still signed in; only the refresh failed. Show why instead of prompting.
                         when (failure) {
                             YouTubeAuthHelper.Silent.NetworkError -> {
                                 msg = YouTubeAuthHelper.MSG_NETWORK
@@ -3529,17 +3675,25 @@ class MainActivity : AppCompatActivity() {
                         (e as? YouTubeApiException)?.reason == YouTubeErrorReason.NOT_FOUND
                     ytResultHandler.post {
                         if (isFinishing || isDestroyed) return@post
+                        if (activeGen != YouTubeAuthHelper.currentGeneration()) {
+                            ytAuthInFlight = false
+                            preparingYoutubeBroadcast = false
+                            captureLaunchInFlight = false
+                            ytPendingAccount = null
+                            updateCaptureYouTubeUi()
+                            updateCaptureStatusUi()
+                            return@post
+                        }
                         if (pickedGone) clearExistingBroadcast()
-                        if (unauthorized) {
-                            // The cached token is dead and silent refresh failed: drop it so the
-                            // next attempt asks Google again (with consent UI if needed).
+                        if (unauthorized || (e as? YouTubeApiException)?.reason == YouTubeErrorReason.API_ERROR) {
                             ytAccessToken = null
+                        }
+                        if (unauthorized) {
                             if (allowInteractiveReauth) {
                                 ytReauthAttempted = true
                                 ytAuthInFlight = true
                                 updateCaptureYouTubeUi()
-                                // Silent refresh already failed inside the API call: ask Google.
-                                requestYouTubeAuthorization(YtAuthPurpose.START_CAPTURE, forceSignInPage = true)
+                                requestYouTubeAuthorization(YtAuthPurpose.START_CAPTURE, forceInteractive = true)
                                 return@post
                             }
                         }
@@ -3568,14 +3722,19 @@ class MainActivity : AppCompatActivity() {
         val signedIn = ScreenCaptureManager.isYouTubeSignedIn(this)
 
         binding.captureSignedInSection.visibility = if (signedIn) View.VISIBLE else View.GONE
-        binding.btnCaptureYtSwitch.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.captureYtAccountActions.visibility = if (signedIn) View.VISIBLE else View.GONE
         // Signed out, the main button signs in and the stream-key link switches back to it.
         binding.layoutCaptureYtAccount.visibility =
             if (!signedIn && useStreamKey) View.GONE else View.VISIBLE
         binding.textCaptureYtAccount.text = if (signedIn) {
             val channelTitle = ScreenCaptureManager.loadYouTubeChannelTitle(this)
                 .ifBlank { ScreenCaptureManager.loadYouTubeChannelId(this) }
-            getString(R.string.capture_yt_account_signed_in, channelTitle)
+            val accountEmail = ScreenCaptureManager.loadYouTubeAccountName(this).orEmpty()
+            if (accountEmail.isNotBlank()) {
+                getString(R.string.capture_yt_account_signed_in_email, channelTitle, accountEmail)
+            } else {
+                getString(R.string.capture_yt_account_signed_in, channelTitle)
+            }
         } else {
             getString(R.string.capture_yt_account_signed_out)
         }
@@ -3642,6 +3801,14 @@ class MainActivity : AppCompatActivity() {
             AppTheme.DARK to R.id.btn_theme_dark
         )
         view.toggleTheme.check(buttons.getValue(AppTheme.load(this)))
+        val signedInChannel = ScreenCaptureManager.loadYouTubeChannelTitle(this)
+            .ifBlank { ScreenCaptureManager.loadYouTubeAccountName(this).orEmpty() }
+        val isYtSignedIn = ScreenCaptureManager.isYouTubeSignedIn(this)
+        view.rowClearYtLogin.text = if (isYtSignedIn && signedInChannel.isNotBlank()) {
+            getString(R.string.settings_clear_yt_login_connected, signedInChannel)
+        } else {
+            getString(R.string.settings_clear_yt_login)
+        }
         view.textVersion.text = getString(R.string.app_version, currentVersionName())
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.settings_title)
@@ -3653,6 +3820,17 @@ class MainActivity : AppCompatActivity() {
             if (!isChecked) return@addOnButtonCheckedListener
             dialog.dismiss()
             AppTheme.save(this, buttons.entries.first { it.value == checkedId }.key)
+        }
+        view.rowClearYtLogin.setOnClickListener {
+            dialog.dismiss()
+            if (isCaptureActive() || ytAuthInFlight || captureLaunchInFlight || loadingBroadcasts) {
+                Toast.makeText(this, R.string.yt_clear_busy, Toast.LENGTH_LONG).show()
+            } else {
+                clearYouTubeLogin(
+                    switchToKey = if (isYtSignedIn) false else useStreamKey,
+                    showToast = true
+                )
+            }
         }
         view.rowCheckUpdates.setOnClickListener {
             dialog.dismiss()
@@ -4191,8 +4369,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnBitrate3m.isEnabled = enableInputs
         binding.btnBitrate5m.isEnabled = enableInputs
         binding.btnBitrate8m.isEnabled = enableInputs
-        binding.btnCaptureYtSwitch.isEnabled = enableInputs && !ytAuthInFlight && !loadingBroadcasts
-        binding.btnCaptureYtSwitch.alpha = if (binding.btnCaptureYtSwitch.isEnabled) 1f else 0.55f
+        val ytActionsEnabled = enableInputs && !ytAuthInFlight && !loadingBroadcasts
+        binding.btnCaptureYtSwitch.isEnabled = ytActionsEnabled
+        binding.btnCaptureYtSwitch.alpha = if (ytActionsEnabled) 1f else 0.55f
+        binding.btnCaptureYtClear.isEnabled = ytActionsEnabled
+        binding.btnCaptureYtClear.alpha = if (ytActionsEnabled) 1f else 0.55f
         binding.inputLayoutCaptureBroadcastTitle.isEnabled = enableInputs
         binding.editCaptureBroadcastTitle.isEnabled = enableInputs
         binding.toggleCapturePrivacy.isEnabled = enableInputs
@@ -4260,7 +4441,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnCameraBack.isEnabled = cameraUiEnabled
         syncCameraStageUi(cameraHasHardware)
         // While a start request is in flight, block a second tap (button stays Start/Stop otherwise).
-        binding.btnToggleCapture.isEnabled = !captureLaunchInFlight && !ytAuthInFlight
+        binding.btnToggleCapture.isEnabled = !captureLaunchInFlight && !ytAuthInFlight && !loadingBroadcasts
         binding.btnToggleCapture.alpha = if (binding.btnToggleCapture.isEnabled) 1f else 0.55f
     }
 

@@ -1,321 +1,340 @@
 package com.babatts.overlay.capture.youtube
 
+import android.accounts.Account
 import android.content.Context
-import android.content.SharedPreferences
-import android.net.Uri
-import android.os.SystemClock
+import android.content.Intent
 import android.util.Log
-import com.babatts.overlay.capture.AndroidKeyStoreStreamKeyCipher
-import okhttp3.FormBody
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import androidx.core.content.edit
+import com.babatts.overlay.capture.ScreenCaptureManager
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.common.AccountPicker
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
- * YouTube sign-in through Google's web page (see [YouTubeOAuth]). The refresh token is stored
- * encrypted with an Android Keystore key; access tokens live in memory only.
- * The blocking functions must run off the main thread; [signOut] is safe on the main thread.
+ * YouTube authorization using Google Play Services [Identity.getAuthorizationClient] and the
+ * system Google account picker ([AccountPicker]). Works natively via package name + signing SHA-1
+ * without custom URI scheme redirects or browser session conflicts.
+ *
+ * The blocking functions must run off the main thread; [clearAllAndRevoke] is safe on the main thread.
  */
 object YouTubeAuthHelper {
 
     private const val TAG = "YouTubeAuthHelper"
-    /** Excluded from backups: the Keystore key that decrypts it never leaves the phone. */
-    private const val PREFS = "baba_youtube_auth"
-    private const val PREF_REFRESH_TOKEN = "refresh_token_enc"
-    private const val PREF_PENDING_STATE = "pending_state"
-    private const val PREF_PENDING_VERIFIER = "pending_verifier"
-    private const val PREF_PENDING_STARTED_AT = "pending_started_at"
-    /** Google's sign-in page is abandoned after this long. */
-    private const val PENDING_MAX_AGE_MS = 30L * 60 * 1000
-    /** A token this close to expiry is refreshed first. */
-    private const val EXPIRY_MARGIN_MS = 2L * 60 * 1000
+    /** Legacy v0.0.7/v0.0.8 web OAuth prefs file, wiped on clear login. */
+    private const val LEGACY_WEB_AUTH_PREFS = "baba_youtube_auth"
 
+    const val GOOGLE_ACCOUNT_TYPE = "com.google"
     const val MSG_CANCELLED = "Google sign-in was cancelled"
     const val MSG_NETWORK = "Network error during Google sign-in. Check your connection and try again."
+    const val MSG_OAUTH_NOT_CONFIGURED =
+        "Google sign-in isn't set up for this build. See README: YouTube sign-in setup"
 
-    class AuthException(message: String, cause: Throwable? = null) : Exception(message, cause)
-
-    /** Tokens from a finished sign-in that aren't saved yet: see [commitSignIn]. */
-    class NewSignIn internal constructor(
-        val accessToken: String,
-        internal val refreshToken: String,
-        internal val expiresAtElapsed: Long
-    )
+    private const val STATUS_SIGN_IN_FAILED = 12500
+    private const val STATUS_SIGN_IN_CANCELLED = 12501
+    private const val STATUS_SIGN_IN_CURRENTLY_IN_PROGRESS = 12502
+    private const val STATUS_DEVELOPER_CONSOLE_NOT_SET_UP = 28444
 
     sealed class Silent {
         data class Token(val accessToken: String) : Silent()
-        /** No usable stored sign-in: the user has to go through Google's page. */
+        /** No usable stored sign-in: the user has to choose or re-authorize an account. */
         object NeedsSignIn : Silent()
         /** The stored sign-in is fine but Google couldn't be reached. */
         object NetworkError : Silent()
-        /** Google answered with an error other than a revoked sign-in (e.g. a client setup problem). */
+        /** Google answered with an error other than missing consent (e.g. Play Services/client setup). */
         data class Failed(val message: String) : Silent()
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-
-    /** Guards the fields below; never held during network calls. */
+    /** Guards cached token & generation; never held during Play Services/network calls. */
     private val stateLock = Any()
-    /** One refresh at a time, so parallel callers share the result instead of all asking Google. */
+    /** Serializes silent token refreshes so parallel callers share one result. */
     private val refreshLock = Any()
     private var cachedToken: String? = null
-    private var cachedExpiresAt = 0L
-    /** Bumped by every sign-in and sign-out, so a refresh that started before can't undo it. */
+    private var cachedAccountName: String? = null
+    /** Bumped on account commit and sign-out so an older in-flight refresh can't resurrect stale state. */
     private var generation = 0L
 
-    private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    /** Exactly `com.babatts.overlay:/oauth2redirect`: right scheme and path, no host. */
-    fun isRedirect(uri: Uri?): Boolean =
-        uri != null && uri.scheme == YouTubeOAuth.REDIRECT_SCHEME && uri.host.isNullOrEmpty() &&
-            uri.path == YouTubeOAuth.REDIRECT_PATH
-
-    /** True when a refresh token is stored, so tokens can be had without Google's page. */
-    fun hasStoredSignIn(context: Context): Boolean =
-        !prefs(context).getString(PREF_REFRESH_TOKEN, null).isNullOrBlank()
+    /** Restores the Google account chosen at sign-in so requests never drift to another account. */
+    fun savedAccount(context: Context): Account? =
+        ScreenCaptureManager.loadYouTubeAccountName(context)?.let { Account(it, GOOGLE_ACCOUNT_TYPE) }
 
     /**
-     * Starts a sign-in: remembers a fresh state and PKCE verifier (they survive the app being
-     * killed while the browser is open) and returns the Google page to open.
+     * Builds the native Google account chooser intent. [setAlwaysShowAccountPicker] guarantees the
+     * user sees all Gmail accounts on the device instead of silently picking a default account.
      */
-    fun beginSignIn(context: Context): Uri {
-        val state = YouTubeOAuth.randomToken(16)
-        val verifier = YouTubeOAuth.randomToken(48)
-        prefs(context).edit()
-            .putString(PREF_PENDING_STATE, state)
-            .putString(PREF_PENDING_VERIFIER, verifier)
-            .putLong(PREF_PENDING_STARTED_AT, System.currentTimeMillis())
-            .apply()
-        return Uri.parse(YouTubeOAuth.authorizationUrl(state, verifier))
-    }
-
-    private fun pendingState(context: Context): String? {
-        val p = prefs(context)
-        val age = System.currentTimeMillis() - p.getLong(PREF_PENDING_STARTED_AT, 0L)
-        return p.getString(PREF_PENDING_STATE, null)?.takeIf { it.isNotEmpty() && age in 0..PENDING_MAX_AGE_MS }
-    }
-
-    /**
-     * True only for Google's answer to the sign-in this app started: right scheme and path, and
-     * the state it sent. Anything else (a stale tab, another app) is ignored without a word.
-     */
-    fun isAnswerToPendingSignIn(context: Context, uri: Uri?): Boolean {
-        if (!isRedirect(uri)) return false
-        val expected = pendingState(context) ?: return false
-        return uri?.getQueryParameter("state") == expected
-    }
-
-    /**
-     * Takes the pending sign-in for Google's answer [uri]: returns its PKCE verifier and forgets
-     * it, so the same answer can't be used twice (a browser that delivers it again is ignored).
-     * Null when [uri] isn't the answer to the pending sign-in. Call on the main thread.
-     */
-    fun claimPendingSignIn(context: Context, uri: Uri?): String? {
-        if (!isAnswerToPendingSignIn(context, uri)) return null
-        val verifier = prefs(context).getString(PREF_PENDING_VERIFIER, null)
-        cancelPendingSignIn(context)
-        return verifier?.takeIf { it.isNotEmpty() }
-    }
-
-    fun cancelPendingSignIn(context: Context) {
-        prefs(context).edit()
-            .remove(PREF_PENDING_STATE)
-            .remove(PREF_PENDING_VERIFIER)
-            .remove(PREF_PENDING_STARTED_AT)
-            .apply()
-    }
-
-    /**
-     * Exchanges Google's answer for tokens. Nothing is saved yet: the caller checks which channel
-     * the user picked and then calls [commitSignIn], so a failed switch keeps the current channel.
-     * Throws [AuthException] with a message for the user.
-     */
-    fun completeSignInBlocking(redirect: Uri, verifier: String): NewSignIn {
-        val query = redirect.queryParameterNames.associateWith { redirect.getQueryParameter(it) }
-        // The state was checked by [claimPendingSignIn]; pass it through so parseRedirect agrees.
-        val answer = YouTubeOAuth.parseRedirect(query, query["state"])
-        val code = when (answer) {
-            YouTubeOAuth.Redirect.Denied -> throw AuthException(MSG_CANCELLED)
-            is YouTubeOAuth.Redirect.Failed -> throw AuthException("Google sign-in failed (${answer.error}).")
-            is YouTubeOAuth.Redirect.Code -> answer.code
-        }
-        val tokens = try {
-            postToken(YouTubeOAuth.codeExchangeParams(code, verifier))
-        } catch (e: RevokedException) {
-            throw AuthException("Google sign-in expired. Try again.", e)
-        }
-        val refresh = tokens.refreshToken
-            ?: throw AuthException("Google didn't allow offline access. Try signing in again.")
-        return NewSignIn(
-            accessToken = tokens.accessToken,
-            refreshToken = refresh,
-            expiresAtElapsed = SystemClock.elapsedRealtime() + tokens.expiresInSeconds * 1000
+    fun buildAccountPickerIntent(selectedAccount: Account? = null): Intent =
+        AccountPicker.newChooseAccountIntent(
+            AccountPicker.AccountChooserOptions.Builder()
+                .setAllowableAccountsTypes(listOf(GOOGLE_ACCOUNT_TYPE))
+                .setAlwaysShowAccountPicker(true)
+                .setSelectedAccount(selectedAccount)
+                .build()
         )
+
+    /**
+     * Requests the YouTube Data API scope. When [account] is known, targets that exact Gmail
+     * account; otherwise [chooseAccount] asks Play Services to prompt for an account.
+     */
+    fun buildAuthorizationRequest(
+        account: Account? = null,
+        chooseAccount: Boolean = false
+    ): AuthorizationRequest {
+        val builder = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(YouTubeLiveApi.YOUTUBE_SCOPE)))
+        if (account != null) {
+            builder.setAccount(account)
+        } else if (chooseAccount) {
+            builder.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+        }
+        return builder.build()
     }
 
-    /** Saves a sign-in once its channel is confirmed; it replaces the previous one. */
-    fun commitSignIn(context: Context, signIn: NewSignIn) {
-        val encrypted = AndroidKeyStoreStreamKeyCipher.encrypt(signIn.refreshToken)
-            ?: throw AuthException("Couldn't store the sign-in securely on this phone.")
+    /** Records the verified session token for [accountName] (memory only) and returns the new generation. */
+    fun setSessionToken(token: String?, accountName: String?): Long {
         synchronized(stateLock) {
             generation++
-            prefs(context).edit().putString(PREF_REFRESH_TOKEN, encrypted).apply()
-            cachedToken = signIn.accessToken
-            cachedExpiresAt = signIn.expiresAtElapsed
+            cachedToken = token?.takeIf { it.isNotBlank() }
+            cachedAccountName = accountName?.takeIf { it.isNotBlank() }
+            return generation
         }
     }
 
     /**
-     * An access token without showing any screen, refreshed when needed. [failedTokenToClear] is
-     * a token YouTube just rejected; it is never handed out again.
+     * Atomically commits [token] and [accountName] only if the session generation is still
+     * [expectedGen]. Returns the new generation on success, or null if a newer sign-in or
+     * sign-out already superseded [expectedGen].
      */
-    fun silentTokenBlocking(context: Context, failedTokenToClear: String? = null): Silent {
+    fun commitSessionTokenIfGeneration(
+        expectedGen: Long,
+        token: String?,
+        accountName: String?
+    ): Long? = synchronized(stateLock) {
+        if (generation != expectedGen) return null
+        generation++
+        cachedToken = token?.takeIf { it.isNotBlank() }
+        cachedAccountName = accountName?.takeIf { it.isNotBlank() }
+        generation
+    }
+
+    internal fun currentGeneration(): Long = synchronized(stateLock) { generation }
+
+    /** Returns the cached in-memory token if it belongs to [accountName]. */
+    fun cachedSessionToken(accountName: String?): String? = synchronized(stateLock) {
+        val token = cachedToken ?: return null
+        val matches = if (accountName.isNullOrBlank()) {
+            cachedAccountName == null
+        } else {
+            cachedAccountName == accountName
+        }
+        if (matches) token else null
+    }
+
+    /**
+     * Obtains a token without UI, targeting [account]. [failedTokenToClear] is a token YouTube
+     * just rejected; it is cleared locally and in Play Services before asking again.
+     */
+    fun silentTokenBlocking(
+        context: Context,
+        failedTokenToClear: String? = null,
+        account: Account? = savedAccount(context),
+        updateCache: Boolean = true
+    ): Silent {
+        val appContext = context.applicationContext
         synchronized(refreshLock) {
             val gen: Long
-            val encrypted: String?
             synchronized(stateLock) {
-                if (!failedTokenToClear.isNullOrBlank() && cachedToken == failedTokenToClear) cachedToken = null
+                if (!failedTokenToClear.isNullOrBlank() && cachedToken == failedTokenToClear) {
+                    cachedToken = null
+                }
+                val expectedEmail = account?.name
                 val cached = cachedToken
-                if (cached != null && SystemClock.elapsedRealtime() < cachedExpiresAt - EXPIRY_MARGIN_MS) {
+                val matchesCache = if (expectedEmail == null) {
+                    cachedAccountName == null
+                } else {
+                    cachedAccountName == expectedEmail
+                }
+                if (cached != null && matchesCache) {
                     return Silent.Token(cached)
                 }
                 gen = generation
-                encrypted = prefs(context).getString(PREF_REFRESH_TOKEN, null)
             }
-            if (encrypted.isNullOrBlank()) return Silent.NeedsSignIn
-            val refresh = AndroidKeyStoreStreamKeyCipher.decrypt(encrypted)
-            if (refresh == null) {
-                // Unreadable (e.g. the Keystore key is gone): forget it so the app asks again.
-                dropRefreshTokenIf(context, gen, encrypted)
-                return Silent.NeedsSignIn
+
+            if (!failedTokenToClear.isNullOrBlank()) {
+                clearTokenFromPlayServices(appContext, failedTokenToClear)
             }
+
             return try {
-                val tokens = postToken(YouTubeOAuth.refreshParams(refresh))
-                synchronized(stateLock) {
-                    // Signed out or signed in again meanwhile: this result belongs to the old sign-in.
-                    if (gen != generation) return Silent.NeedsSignIn
-                    cachedToken = tokens.accessToken
-                    cachedExpiresAt = SystemClock.elapsedRealtime() + tokens.expiresInSeconds * 1000
-                    tokens.refreshToken?.let { rotated ->
-                        AndroidKeyStoreStreamKeyCipher.encrypt(rotated)?.let {
-                            prefs(context).edit().putString(PREF_REFRESH_TOKEN, it).apply()
+                val client = Identity.getAuthorizationClient(appContext)
+                val result = Tasks.await(
+                    client.authorize(buildAuthorizationRequest(account = account)),
+                    10,
+                    TimeUnit.SECONDS
+                )
+                if (result.hasResolution()) {
+                    Silent.NeedsSignIn
+                } else {
+                    val token = result.accessToken?.takeIf { it.isNotBlank() } ?: return Silent.NeedsSignIn
+                    val resolvedEmail = extractAccount(result)?.name ?: account?.name
+                    if (updateCache) {
+                        synchronized(stateLock) {
+                            if (gen != generation) return Silent.NeedsSignIn
+                            cachedToken = token
+                            cachedAccountName = resolvedEmail
                         }
                     }
+                    Silent.Token(token)
                 }
-                Silent.Token(tokens.accessToken)
-            } catch (e: RevokedException) {
-                // The user removed access in their Google account, or the token expired.
-                Log.w(TAG, "Stored YouTube sign-in no longer works")
-                dropRefreshTokenIf(context, gen, encrypted)
-                Silent.NeedsSignIn
-            } catch (e: AuthException) {
-                Log.w(TAG, "Token refresh failed: ${e.message}")
-                // Only a connection problem is "network"; Google's own errors are shown as they are.
-                if (e.cause is IOException) Silent.NetworkError else Silent.Failed(e.message ?: MSG_NETWORK)
             } catch (e: Exception) {
-                Log.w(TAG, "Token refresh failed: ${e.javaClass.simpleName}")
-                Silent.NetworkError
+                val apiEx = (e as? ApiException) ?: (e.cause as? ApiException)
+                val statusCode = apiEx?.statusCode
+                Log.w(TAG, "Silent authorization failed (code=$statusCode)", e)
+                when {
+                    statusCode == CommonStatusCodes.NETWORK_ERROR ||
+                        statusCode == CommonStatusCodes.TIMEOUT ||
+                        e is TimeoutException ||
+                        e.cause is TimeoutException ||
+                        e is IOException ||
+                        e.cause is IOException -> Silent.NetworkError
+                    statusCode == CommonStatusCodes.SIGN_IN_REQUIRED ||
+                        statusCode == CommonStatusCodes.INVALID_ACCOUNT ||
+                        statusCode == CommonStatusCodes.RESOLUTION_REQUIRED ||
+                        statusCode == CommonStatusCodes.CANCELED ||
+                        statusCode == STATUS_SIGN_IN_CANCELLED -> Silent.NeedsSignIn
+                    else -> Silent.Failed(mapAuthFailureMessage(apiEx ?: e))
+                }
             }
         }
     }
 
-    private fun dropRefreshTokenIf(context: Context, gen: Long, encrypted: String) {
-        synchronized(stateLock) {
-            val p = prefs(context)
-            if (gen == generation && p.getString(PREF_REFRESH_TOKEN, null) == encrypted) {
-                p.edit().remove(PREF_REFRESH_TOKEN).apply()
-            }
-        }
+    /** Like [silentTokenBlocking], returning null for any failure. */
+    fun authorizeSilentlyBlocking(
+        context: Context,
+        failedTokenToClear: String? = null,
+        account: Account? = savedAccount(context),
+        updateCache: Boolean = true
+    ): String? = (silentTokenBlocking(context, failedTokenToClear, account, updateCache) as? Silent.Token)?.accessToken
+
+    /** A token for the streaming service and background broadcast cleanup. */
+    fun tokenForSessionBlocking(context: Context): String? {
+        val account = savedAccount(context)
+        cachedSessionToken(account?.name)?.let { return it }
+        return authorizeSilentlyBlocking(context, account = account)
     }
 
-    /** Like [silentTokenBlocking], but null for any failure. */
-    fun authorizeSilentlyBlocking(context: Context, failedTokenToClear: String? = null): String? =
-        (silentTokenBlocking(context, failedTokenToClear) as? Silent.Token)?.accessToken
-
-    /** A token for the streaming service and other background work. */
-    fun tokenForSessionBlocking(context: Context): String? = authorizeSilentlyBlocking(context)
-
-    /** Forgets a cached access token so it is never handed out again. */
-    fun clearTokenBlocking(@Suppress("UNUSED_PARAMETER") context: Context, accessToken: String) {
+    /** Clears a cached access token locally and in Play Services. Call off the main thread. */
+    fun clearTokenBlocking(context: Context, accessToken: String) {
         synchronized(stateLock) {
             if (cachedToken == accessToken) cachedToken = null
+        }
+        clearTokenFromPlayServices(context.applicationContext, accessToken)
+    }
+
+    private fun clearTokenFromPlayServices(appContext: Context, accessToken: String) {
+        if (accessToken.isBlank()) return
+        try {
+            val request = ClearTokenRequest.builder().setToken(accessToken).build()
+            Tasks.await(
+                Identity.getAuthorizationClient(appContext).clearToken(request),
+                5,
+                TimeUnit.SECONDS
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "clearToken failed", e)
         }
     }
 
     /**
-     * Signs out: forgets every token here at once and asks Google to revoke them in the
-     * background. Never waits on a refresh in progress; that refresh discards its result.
+     * Clears all stored YouTube sign-in tokens & preferences immediately, and asks Google Play
+     * Services to clear/revoke the grant in the background so the next sign-in prompts cleanly.
      */
-    fun signOut(context: Context) {
-        val encrypted: String?
-        val access: String?
+    fun clearAllAndRevoke(
+        context: Context,
+        account: Account?,
+        accessToken: String?
+    ) {
+        val appContext = context.applicationContext
+        val tokenToClear: String?
         synchronized(stateLock) {
             generation++
-            access = cachedToken
+            tokenToClear = accessToken?.takeIf { it.isNotBlank() } ?: cachedToken
             cachedToken = null
-            cachedExpiresAt = 0L
-            val p = prefs(context)
-            encrypted = p.getString(PREF_REFRESH_TOKEN, null)
-            p.edit().remove(PREF_REFRESH_TOKEN).apply()
+            cachedAccountName = null
         }
-        cancelPendingSignIn(context)
-        if (encrypted == null && access == null) return
-        revokeInBackground { encrypted?.let { AndroidKeyStoreStreamKeyCipher.decrypt(it) } ?: access }
-    }
+        appContext.getSharedPreferences(LEGACY_WEB_AUTH_PREFS, Context.MODE_PRIVATE).edit { clear() }
 
-    /** A sign-in that won't be used (wrong channel, failed check): asks Google to revoke it. */
-    fun discardSignIn(signIn: NewSignIn) {
-        revokeInBackground { signIn.refreshToken }
-    }
-
-    private fun revokeInBackground(token: () -> String?) {
-        Thread({
-            val toRevoke = token() ?: return@Thread
+        val client = Identity.getAuthorizationClient(appContext)
+        if (!tokenToClear.isNullOrBlank()) {
             try {
-                val request = Request.Builder()
-                    .url(YouTubeOAuth.REVOKE_URL)
-                    .post(FormBody.Builder().add("token", toRevoke).build())
-                    .build()
-                client.newCall(request).execute().close()
-            } catch (e: Exception) {
-                Log.w(TAG, "Revoke failed (local sign-in already cleared): ${e.javaClass.simpleName}")
-            }
-        }, "yt-revoke").start()
-    }
-
-    private class RevokedException : IOException()
-
-    private fun postToken(params: Map<String, String>): YouTubeOAuth.Tokens {
-        val form = FormBody.Builder().apply { params.forEach { (k, v) -> add(k, v) } }.build()
-        val request = Request.Builder().url(YouTubeOAuth.TOKEN_URL).post(form).build()
-        try {
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.isSuccessful) {
-                    return YouTubeOAuth.parseTokens(body)
-                        ?: throw AuthException("Google sent an unexpected answer. Try again.")
+                client.clearToken(
+                    ClearTokenRequest.builder().setToken(tokenToClear).build()
+                ).addOnFailureListener { e ->
+                    Log.w(TAG, "clearToken on sign-out failed", e)
                 }
-                val error = YouTubeOAuth.parseError(body)
-                if (error == "invalid_grant") throw RevokedException()
-                throw AuthException("Google sign-in failed (${error ?: "HTTP ${response.code}"}).")
+            } catch (e: Exception) {
+                Log.w(TAG, "clearToken threw on sign-out", e)
             }
-        } catch (e: RevokedException) {
-            throw e
-        } catch (e: IOException) {
-            throw AuthException(MSG_NETWORK, e)
+        }
+        try {
+            val builder = RevokeAccessRequest.builder()
+                .setScopes(listOf(Scope(YouTubeLiveApi.YOUTUBE_SCOPE)))
+            if (account != null) {
+                builder.setAccount(account)
+            }
+            client.revokeAccess(builder.build())
+                .addOnFailureListener { e ->
+                    Log.w(TAG, "revokeAccess failed (local sign-in already cleared)", e)
+                }
+        } catch (e: Exception) {
+            Log.w(TAG, "revokeAccess threw (local sign-in already cleared)", e)
         }
     }
 
-    fun mapAuthFailureMessage(throwable: Throwable): String = when (throwable) {
-        is AuthException -> throwable.message ?: MSG_CANCELLED
-        is IOException -> MSG_NETWORK
-        else -> "Google sign-in failed: ${throwable.localizedMessage ?: "Unknown error"}"
+    @Suppress("DEPRECATION")
+    fun extractAccount(result: AuthorizationResult): Account? = result.toGoogleSignInAccount()?.account
+
+    fun mapAuthFailureMessage(throwable: Throwable): String {
+        val apiEx = (throwable as? ApiException) ?: (throwable.cause as? ApiException)
+        val statusCode = apiEx?.statusCode
+        val rawMsg = (apiEx?.message ?: throwable.message).orEmpty()
+        val msgLower = rawMsg.lowercase()
+
+        return when {
+            statusCode == CommonStatusCodes.DEVELOPER_ERROR ||
+                statusCode == STATUS_SIGN_IN_FAILED ||
+                statusCode == STATUS_DEVELOPER_CONSOLE_NOT_SET_UP ||
+                msgLower.contains("developer_error") ||
+                msgLower.contains("developer console") ||
+                msgLower.contains("not set up") ||
+                msgLower.contains("unregistered") -> MSG_OAUTH_NOT_CONFIGURED
+            statusCode == CommonStatusCodes.CANCELED ||
+                statusCode == STATUS_SIGN_IN_CANCELLED -> MSG_CANCELLED
+            statusCode == STATUS_SIGN_IN_CURRENTLY_IN_PROGRESS ->
+                "Google sign-in is already in progress"
+            statusCode == CommonStatusCodes.NETWORK_ERROR ||
+                statusCode == CommonStatusCodes.TIMEOUT ||
+                throwable is TimeoutException ||
+                throwable.cause is TimeoutException ||
+                throwable is IOException ||
+                throwable.cause is IOException -> MSG_NETWORK
+            statusCode == CommonStatusCodes.SIGN_IN_REQUIRED ||
+                statusCode == CommonStatusCodes.INVALID_ACCOUNT ->
+                "No usable Google account selected. Add or choose a Google account and try again."
+            statusCode == ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED ||
+                statusCode == ConnectionResult.SERVICE_DISABLED ||
+                statusCode == CommonStatusCodes.API_NOT_CONNECTED ->
+                "Google Play services is unavailable or needs an update."
+            statusCode != null -> "Google sign-in failed (code $statusCode)"
+            else -> "Google sign-in failed: ${throwable.localizedMessage ?: "Unknown error"}"
+        }
     }
 }

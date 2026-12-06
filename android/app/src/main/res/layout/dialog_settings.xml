@@ -64,6 +64,19 @@
             android:background="@color/baba_divider" />
 
         <TextView
+            android:id="@+id/row_clear_yt_login"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:text="@string/settings_clear_yt_login"
+            android:textColor="@color/baba_text_primary"
+            android:textSize="13sp" />
+
+        <TextView
             android:id="@+id/row_check_updates"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
