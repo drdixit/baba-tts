@@ -19,7 +19,6 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Outline
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -43,7 +42,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -64,7 +62,12 @@ import com.babatts.overlay.capture.FrameFit
 import com.babatts.overlay.capture.ScreenCaptureManager
 import com.babatts.overlay.capture.ScreenCaptureService
 import com.babatts.overlay.capture.StreamTargetResult
+import com.babatts.overlay.capture.TtsSpeakingState
 import com.babatts.overlay.capture.TtsStreamAudioBus
+import com.babatts.overlay.ui.preview.CompositionMath
+import com.babatts.overlay.ui.preview.OverlayTextStyle
+import com.babatts.overlay.ui.preview.PreviewInputs
+import com.babatts.overlay.ui.preview.StreamPreviewController
 import com.babatts.overlay.capture.youtube.YouTubeApiException
 import com.babatts.overlay.capture.youtube.YouTubeErrorReason
 import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
@@ -151,6 +154,7 @@ class MainActivity : AppCompatActivity() {
      */
     private val ytResultHandler = Handler(Looper.getMainLooper())
 
+    private lateinit var streamPreview: StreamPreviewController
     private var previewGlassDrawable: DualKawaseGlassDrawable? = null
     private var previewThemeIndex: Int = 0
     private var askedNotificationPermission = false
@@ -177,6 +181,12 @@ class MainActivity : AppCompatActivity() {
     private var pendingMicRequestId = 0L
     /** True from Start tap until the capture service reports a state (or the flow is cancelled). */
     private var captureLaunchInFlight = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (::streamPreview.isInitialized) streamPreview.refresh()
+            }
+        }
     /** [ScreenCaptureService.statusSeq] when the service was started; -1 while permissions are pending. */
     private var captureLaunchSeq = -1L
 
@@ -477,37 +487,43 @@ class MainActivity : AppCompatActivity() {
             val cameraAllowed = binding.switchCaptureCamera.isChecked &&
                 ScreenCaptureManager.hasCameraPermission(this) &&
                 ScreenCaptureManager.peekCameraAvailable(this)
-            val started = ScreenCaptureManager.startCapture(
-                context = this,
-                resultCode = result.resultCode,
-                resultData = data,
-                mode = mode,
-                micEnabled = micEnabled,
-                streamUrl = streamUrl,
-                frameFit = getSelectedFrameFit(),
-                orientation = getSelectedCaptureOrientation(),
-                quality = getSelectedCaptureQuality(),
-                bitrate = getSelectedCaptureBitrate(),
-                duckingEnabled = binding.switchCaptureDucking.isChecked,
-                youtubeBroadcastId = youtubeBroadcastId,
-                broadcastCreatedByApp = createdByApp,
-                cameraEnabled = cameraAllowed,
-                cameraSize = getSelectedCameraSize(),
-                cameraPosX = cameraPosX,
-                cameraPosY = cameraPosY,
-                cameraMirror = binding.switchCameraMirror.isChecked,
-                cameraFacing = getSelectedCameraFacing()
-            )
-            if (!started) {
-                if (createdByApp) discardPreparedBroadcast(youtubeBroadcastId)
-            } else {
-                if (createdByApp && youtubeBroadcastId != null) setCategoryDetached(youtubeBroadcastId)
-                if (shouldStartChatOverlayWith(mode)) startOverlayService()
+            streamPreview.awaitCameraReleased {
+                if (isFinishing || isDestroyed) {
+                    if (createdByApp) discardPreparedBroadcast(youtubeBroadcastId)
+                    return@awaitCameraReleased
+                }
+                val started = ScreenCaptureManager.startCapture(
+                    context = this,
+                    resultCode = result.resultCode,
+                    resultData = data,
+                    mode = mode,
+                    micEnabled = micEnabled,
+                    streamUrl = streamUrl,
+                    frameFit = getSelectedFrameFit(),
+                    orientation = getSelectedCaptureOrientation(),
+                    quality = getSelectedCaptureQuality(),
+                    bitrate = getSelectedCaptureBitrate(),
+                    duckingEnabled = binding.switchCaptureDucking.isChecked,
+                    youtubeBroadcastId = youtubeBroadcastId,
+                    broadcastCreatedByApp = createdByApp,
+                    cameraEnabled = cameraAllowed,
+                    cameraSize = getSelectedCameraSize(),
+                    cameraPosX = cameraPosX,
+                    cameraPosY = cameraPosY,
+                    cameraMirror = binding.switchCameraMirror.isChecked,
+                    cameraFacing = getSelectedCameraFacing()
+                )
+                if (!started) {
+                    if (createdByApp) discardPreparedBroadcast(youtubeBroadcastId)
+                } else {
+                    if (createdByApp && youtubeBroadcastId != null) setCategoryDetached(youtubeBroadcastId)
+                    if (shouldStartChatOverlayWith(mode)) startOverlayService()
+                }
+                // Stay "in flight" until the service broadcasts its first status.
+                captureLaunchInFlight = started
+                captureLaunchSeq = if (started) ScreenCaptureService.statusSeq else -1L
+                updateCaptureStatusUi()
             }
-            // Stay "in flight" until the service broadcasts its first status.
-            captureLaunchInFlight = started
-            captureLaunchSeq = if (started) ScreenCaptureService.statusSeq else -1L
-            updateCaptureStatusUi()
         } else {
             // Screen share was cancelled: remove the broadcast we created so it doesn't linger
             // on the channel as an unused "upcoming" stream.
@@ -625,6 +641,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_AZURE_CONFIG_EXPANDED, isAzureConfigExpanded)
         outState.putStringArray(STATE_LOOKUP_ERROR, standaloneLookupError?.let { arrayOf(it.first, it.second) })
         outState.putString(STATE_YT_AUTH_ERROR, ytAuthErrorMessage)
+        if (::streamPreview.isInitialized) streamPreview.saveState(outState)
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -707,11 +724,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupLivePreviewCard()
+        streamPreview = createStreamPreviewController()
+        streamPreview.restoreState(savedInstanceState)
         loadSavedConfig()
         setupListeners()
         setupBottomNavigation()
         applyCaptureAdvancedVisibility()
         applyAzureConfigVisibility()
+        streamPreview.refresh()
         if (savedInstanceState == null) handleConfirmEndIntent(intent)
     }
 
@@ -724,6 +744,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleConfirmEndIntent(intent: Intent?) {
         if (intent?.action != ACTION_CONFIRM_END_STREAM) return
         intent.action = Intent.ACTION_MAIN
+        if (::streamPreview.isInitialized) streamPreview.closeFullscreen()
         selectTab(TAB_GO_LIVE)
         if (isCaptureActive()) confirmStop()
     }
@@ -754,6 +775,7 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         updateOverlayPreviewPlacement(newConfig)
+        if (::streamPreview.isInitialized) streamPreview.onConfigurationChanged()
     }
 
     override fun onStart() {
@@ -852,6 +874,7 @@ class MainActivity : AppCompatActivity() {
         Thread { lookupClient.connectionPool.evictAll() }.start()
         lookupClient.dispatcher.executorService.shutdown()
         mainHandler.removeCallbacksAndMessages(null)
+        if (::streamPreview.isInitialized) streamPreview.release()
         binding.previewOverlayPill.background = null
         previewGlassDrawable?.callback = null
         previewGlassDrawable = null
@@ -1031,6 +1054,7 @@ class MainActivity : AppCompatActivity() {
             binding.bottomNav.selectedItemId = targetMenuId
             isUpdatingBottomNav = false
         }
+        if (::streamPreview.isInitialized) streamPreview.refresh()
     }
 
     private fun applyCaptureAdvancedVisibility() {
@@ -1132,6 +1156,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.previewThemeLabel.text = "${theme.name} · Tap to cycle"
         binding.previewStage.contentDescription = getString(R.string.cd_preview_stage, theme.name)
+        if (::streamPreview.isInitialized) streamPreview.refresh()
     }
 
     private fun loadSavedConfig() {
@@ -1364,36 +1389,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLivePreviewTypography(size: String, style: String) {
-        when (size) {
-            FloatingOverlayService.FONT_SIZE_SMALL -> {
-                binding.previewAuthor.textSize = 12f
-                binding.previewSubtitles.textSize = 12f
-            }
-            FloatingOverlayService.FONT_SIZE_LARGE -> {
-                binding.previewAuthor.textSize = 16f
-                binding.previewSubtitles.textSize = 19f
-            }
-            else -> {
-                binding.previewAuthor.textSize = 13f
-                binding.previewSubtitles.textSize = 15f
-            }
-        }
-        val fontResId = when (style) {
-            FloatingOverlayService.FONT_STYLE_INTER -> R.font.font_inter
-            FloatingOverlayService.FONT_STYLE_NUNITO -> R.font.font_nunito
-            FloatingOverlayService.FONT_STYLE_MONO -> R.font.font_jetbrains_mono
-            else -> R.font.font_plus_jakarta
-        }
-        val typeface = ResourcesCompat.getFont(this, fontResId)
-        val letterSpacing = if (style == FloatingOverlayService.FONT_STYLE_MONO) 0f else 0.01f
-        binding.previewAuthor.apply {
-            setTypeface(typeface, Typeface.BOLD)
-            this.letterSpacing = letterSpacing
-        }
-        binding.previewSubtitles.apply {
-            setTypeface(typeface, Typeface.NORMAL)
-            this.letterSpacing = letterSpacing
-        }
+        OverlayTextStyle.applyTo(
+            context = this,
+            size = size,
+            style = style,
+            authorView = binding.previewAuthor,
+            subtitleView = binding.previewSubtitles
+        )
+        if (::streamPreview.isInitialized) streamPreview.refresh()
     }
 
     private fun getSelectedFontSize(): String {
@@ -1761,6 +1764,7 @@ class MainActivity : AppCompatActivity() {
             .ifBlank { getString(R.string.status_pill_idle) }
         binding.btnHeaderOverlayStatus.contentDescription =
             getString(R.string.cd_header_overlay_pill, pillLabel)
+        if (::streamPreview.isInitialized) streamPreview.refresh()
     }
 
     private fun getSelectedYouTubeChatMode(): String {
@@ -2464,6 +2468,7 @@ class MainActivity : AppCompatActivity() {
             if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
             ScreenCaptureManager.saveSaveCopy(this, isChecked)
             ScreenCaptureManager.saveMode(this, getSelectedCaptureMode())
+            if (::streamPreview.isInitialized) streamPreview.refresh()
         }
 
         binding.toggleBroadcastSource.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -2505,6 +2510,7 @@ class MainActivity : AppCompatActivity() {
             if (!isChecked || isUpdatingCaptureUi) return@addOnButtonCheckedListener
             ScreenCaptureManager.saveFrameFit(this, getSelectedFrameFit())
             updateCaptureAdvancedSummary()
+            if (::streamPreview.isInitialized) streamPreview.refresh()
         }
 
         binding.toggleCaptureOrientation.addOnButtonCheckedListener { _, _, isChecked ->
@@ -2599,6 +2605,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             updateMicControlsUi()
+            if (::streamPreview.isInitialized) streamPreview.refresh()
         }
 
         // Volume and noise removal apply to a running stream or recording right away.
@@ -2608,6 +2615,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isMicSliderTracking) ScreenCaptureManager.saveMicVolume(this, value.roundToInt())
             }
             updateMicControlsUi()
+            if (!isUpdatingCaptureUi && ::streamPreview.isInitialized) streamPreview.refresh()
         }
         binding.sliderMicVolume.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {
@@ -2647,6 +2655,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isSliderTracking) {
                     ScreenCaptureManager.saveStreamTtsVolume(this, percent)
                 }
+                if (::streamPreview.isInitialized) streamPreview.refresh()
             }
         }
 
@@ -2681,20 +2690,6 @@ class MainActivity : AppCompatActivity() {
             dispatchLiveCameraConfigIfActive()
         }
 
-        binding.viewCameraStage.onPositionChanged = { posX, posY, isFinal ->
-            cameraPosX = posX
-            cameraPosY = posY
-            syncCameraPositionLabelsAndPresets()
-            if (isFinal) {
-                ScreenCaptureManager.saveCameraPosition(this, posX, posY)
-            }
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (isFinal || now - lastLiveCameraUpdateMs >= 40L) {
-                lastLiveCameraUpdateMs = now
-                dispatchLiveCameraConfigIfActive()
-            }
-        }
-
         binding.btnCameraCornerTl.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.TOP_LEFT) }
         binding.btnCameraCornerTr.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.TOP_RIGHT) }
         binding.btnCameraCornerBl.setOnClickListener { applyCameraCornerPreset(CameraPipCorner.BOTTOM_LEFT) }
@@ -2711,6 +2706,7 @@ class MainActivity : AppCompatActivity() {
             if (isUpdatingCaptureUi) return@setOnCheckedChangeListener
             ScreenCaptureManager.saveCameraMirror(this, isChecked)
             dispatchLiveCameraConfigIfActive()
+            if (::streamPreview.isInitialized) streamPreview.refresh()
         }
 
         binding.toggleCameraFacing.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -2719,6 +2715,7 @@ class MainActivity : AppCompatActivity() {
             ScreenCaptureManager.saveCameraFacing(this, facing)
             syncCameraFacingUi()
             dispatchLiveCameraConfigIfActive()
+            if (::streamPreview.isInitialized) streamPreview.refresh()
         }
 
         binding.btnCaptureOpenSettings.setOnClickListener {
@@ -3101,12 +3098,8 @@ class MainActivity : AppCompatActivity() {
             else R.string.helper_capture_camera_unavailable
         )
 
-        val size = getSelectedCameraSize()
-        val orientation = getSelectedCaptureOrientation()
-        binding.viewCameraStage.orientation = orientation
-        binding.viewCameraStage.pipSize = size
-        binding.viewCameraStage.setNormalizedPosition(cameraPosX, cameraPosY)
         syncCameraPositionLabelsAndPresets()
+        if (::streamPreview.isInitialized) streamPreview.refresh()
     }
 
     private fun syncCameraPositionLabelsAndPresets() {
@@ -4077,6 +4070,7 @@ class MainActivity : AppCompatActivity() {
         // Rises at once, falls slowly, so short peaks stay readable.
         micMeterLevel = if (measured) maxOf(MicAudioControls.takeLevel(), micMeterLevel * 0.8f) else 0f
         binding.meterMic.setProgressCompat((micMeterLevel * 100).roundToInt().coerceIn(0, 100), false)
+        if (::streamPreview.isInitialized) streamPreview.updateMicLevel(micMeterLevel)
         val now = SystemClock.elapsedRealtime()
         // Stays a moment, so the text doesn't flicker on every peak.
         if (micMeterLevel >= 0.999f) micLoudUntil = now + 2_000L
@@ -4422,7 +4416,6 @@ class MainActivity : AppCompatActivity() {
             isUpdatingCaptureUi = false
         }
         binding.switchCaptureCamera.isEnabled = cameraUiEnabled
-        binding.viewCameraStage.isEnabled = cameraUiEnabled
         binding.cameraConfigContainer.alpha = if (cameraUiEnabled) 1f else 0.55f
         binding.toggleCameraCorner.isEnabled = cameraUiEnabled
         binding.btnCameraCornerTl.isEnabled = cameraUiEnabled
@@ -4443,6 +4436,125 @@ class MainActivity : AppCompatActivity() {
         // While a start request is in flight, block a second tap (button stays Start/Stop otherwise).
         binding.btnToggleCapture.isEnabled = !captureLaunchInFlight && !ytAuthInFlight && !loadingBroadcasts
         binding.btnToggleCapture.alpha = if (binding.btnToggleCapture.isEnabled) 1f else 0.55f
+        if (::streamPreview.isInitialized) streamPreview.refresh()
+    }
+
+    private fun handlePreviewPipMoved(posX: Float, posY: Float, isFinal: Boolean) {
+        cameraPosX = posX
+        cameraPosY = posY
+        syncCameraPositionLabelsAndPresets()
+        if (isFinal) {
+            ScreenCaptureManager.saveCameraPosition(this, posX, posY)
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (isFinal || now - lastLiveCameraUpdateMs >= 40L) {
+            lastLiveCameraUpdateMs = now
+            dispatchLiveCameraConfigIfActive()
+        }
+        if (::streamPreview.isInitialized) {
+            if (isFinal) streamPreview.refresh() else streamPreview.updatePipPositionOnly(posX, posY)
+        }
+    }
+
+    private fun createStreamPreviewController(): StreamPreviewController {
+        return StreamPreviewController(
+            activity = this,
+            cardBinding = binding.streamPreviewCard,
+            scrollContainer = binding.scrollTabLive,
+            overlayPrefs = prefs,
+            host = object : StreamPreviewController.Host {
+                override fun buildPreviewInputs(
+                    inlineCollapsed: Boolean,
+                    inlineVisibleEnough: Boolean,
+                    fullscreenOpen: Boolean,
+                    bubbleShowMessage: Boolean,
+                    micLevel: Float
+                ): PreviewInputs {
+                    val mode = getSelectedCaptureMode()
+                    val status = ScreenCaptureService.statusFlow.value
+                    val active = ScreenCaptureService.isRunning || status.state.isActive
+                    val orientation = getSelectedCaptureOrientation()
+                    val metrics = resources.displayMetrics
+                    val (simW, _) = CompositionMath.capturedScreenSize(
+                        realW = metrics.widthPixels,
+                        realH = metrics.heightPixels,
+                        orientation = orientation,
+                        alignToTargetOrientation = !active
+                    )
+                    val (defaultX, defaultY) = CompositionMath.defaultOverlayAnchor(
+                        safeLeft = 0,
+                        safeTop = dpToPx(24),
+                        safeRight = simW.coerceAtLeast(dpToPx(120)),
+                        density = metrics.density
+                    )
+                    val anchorX = prefs.getInt(FloatingOverlayService.PREF_X, defaultX)
+                    val anchorY = prefs.getInt(FloatingOverlayService.PREF_Y, defaultY)
+                    return PreviewInputs(
+                        mode = mode,
+                        orientation = orientation,
+                        quality = getSelectedCaptureQuality(),
+                        bitrate = getSelectedCaptureBitrate(),
+                        fit = getSelectedFrameFit(),
+                        cameraSwitchOn = binding.switchCaptureCamera.isChecked,
+                        cameraHardware = cameraHasHardware,
+                        cameraPermission = ScreenCaptureManager.hasCameraPermission(this@MainActivity),
+                        apiSupported = ScreenCaptureManager.isSupportedApi(),
+                        cameraSize = getSelectedCameraSize(),
+                        cameraPosX = cameraPosX,
+                        cameraPosY = cameraPosY,
+                        facing = getSelectedCameraFacing(),
+                        mirror = binding.switchCameraMirror.isChecked,
+                        micEnabled = binding.switchCaptureMic.isChecked,
+                        micVolumePercent = MicAudioControls.volumePercent,
+                        micLevel = micLevel,
+                        streamTtsVolumePercent = binding.sliderStreamTtsVolume.value.roundToInt().coerceIn(0, 100),
+                        ttsSpeakingNow = TtsSpeakingState.isSpeaking(),
+                        captureLaunchInFlight = captureLaunchInFlight,
+                        serviceRunning = ScreenCaptureService.isRunning,
+                        status = status,
+                        overlayRunning = FloatingOverlayService.isRunning,
+                        overlayWillAutoStart = shouldStartChatOverlayWith(mode),
+                        bubbleFontSize = getSelectedFontSize(),
+                        bubbleFontStyle = getSelectedFontStyle(),
+                        bubbleThemeIndex = previewThemeIndex,
+                        bubbleAnchorX = anchorX,
+                        bubbleAnchorY = anchorY,
+                        bubbleShowMessage = bubbleShowMessage,
+                        lifecycleStarted = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                        tabGoLiveActive = activeTabIndex == TAB_GO_LIVE,
+                        inlineCollapsed = inlineCollapsed,
+                        inlineVisibleEnough = inlineVisibleEnough,
+                        fullscreenOpen = fullscreenOpen,
+                        cameraUiEnabled = ScreenCaptureManager.isSupportedApi() &&
+                            cameraHasHardware &&
+                            !captureLaunchInFlight,
+                        fitUiEnabled = !active && !captureLaunchInFlight && ScreenCaptureManager.isSupportedApi()
+                    )
+                }
+
+                override fun onPreviewPipMoved(posX: Float, posY: Float, isFinal: Boolean) {
+                    handlePreviewPipMoved(posX, posY, isFinal)
+                }
+
+                override fun onPreviewCycleTheme() {
+                    applyPreviewTheme(previewThemeIndex + 1)
+                }
+
+                override fun onPreviewPickFit(fit: FrameFit) {
+                    if (!isCaptureActive() && !captureLaunchInFlight) {
+                        binding.toggleCaptureFrame.check(
+                            if (fit == FrameFit.FILL) R.id.btn_capture_frame_fill else R.id.btn_capture_frame_fit
+                        )
+                    }
+                }
+
+                override fun onPreviewRequestCameraPermission() {
+                    if (!ScreenCaptureManager.hasCameraPermission(this@MainActivity)) {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+            }
+        )
     }
 
     private fun dpToPx(dp: Int): Int {

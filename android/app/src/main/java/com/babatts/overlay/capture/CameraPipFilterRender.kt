@@ -453,11 +453,11 @@ class CameraPipFilterRender(
         boxCenterPxX = (rect.leftNorm + spanX * 0.5f) * fW
         boxCenterPxY = (rect.topNorm + spanY * 0.5f) * fH
 
-        val r = minOf(shortEdge * 0.025f, minOf(pipPxW * 0.5f, pipPxH * 0.5f))
+        val r = CaptureConfig.cameraPipCornerRadiusPx(frameW, frameH, pipPxW, pipPxH)
         cornerRadiusPx = r
         halfSizeMinusRX = pipPxW * 0.5f - r
         halfSizeMinusRY = pipPxH * 0.5f - r
-        borderPx = (shortEdge * 0.004f).coerceAtLeast(2f)
+        borderPx = CaptureConfig.cameraPipBorderPx(frameW, frameH)
 
         val compDeg = CaptureConfig.cameraDisplayCompensationDegrees(snap.displayRotationDeg)
         rotationSteps = (compDeg / 90).toFloat()

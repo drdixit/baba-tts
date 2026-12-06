@@ -128,4 +128,15 @@
         <item name="itemActiveIndicatorStyle">@style/Widget.BabaTTS.BottomNavIndicator</item>
         <item name="labelVisibilityMode">labeled</item>
     </style>
+
+    <color name="baba_fullscreen_preview_bg" tools:ignore="UnusedResources">#FF05080F</color>
+    <style name="Theme.BabaTTS.FullscreenPreview" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:fontFamily">@font/font_baba_ui</item>
+        <item name="fontFamily">@font/font_baba_ui</item>
+        <item name="android:windowBackground">@color/baba_fullscreen_preview_bg</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="o_mr1">shortEdges</item>
+    </style>
 </resources>

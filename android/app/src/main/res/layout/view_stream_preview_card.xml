@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/card_stream_preview"
+    style="@style/Widget.BabaTTS.Card"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="12dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <RelativeLayout
+                android:id="@+id/row_stream_preview_toggle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"
+                android:minHeight="48dp"
+                android:paddingStart="0dp"
+                android:paddingEnd="8dp">
+
+                <ImageView
+                    android:id="@+id/icon_stream_preview_chevron"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_alignParentEnd="true"
+                    android:layout_centerVertical="true"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_expand_more" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_centerVertical="true"
+                    android:layout_marginEnd="8dp"
+                    android:layout_toStartOf="@id/icon_stream_preview_chevron"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/stream_preview_title"
+                        android:textAppearance="@style/TextAppearance.BabaTTS.CardTitle" />
+
+                    <TextView
+                        android:id="@+id/text_stream_preview_summary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/font_baba_ui"
+                        android:maxLines="2"
+                        android:textColor="@color/baba_text_secondary"
+                        android:textSize="12sp"
+                        tools:text="9:16 720p · Fit · Overlay on · Cam off" />
+                </LinearLayout>
+            </RelativeLayout>
+
+            <ImageButton
+                android:id="@+id/btn_stream_preview_fullscreen"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_stream_preview_fullscreen"
+                android:padding="12dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_fullscreen"
+                app:tint="@color/baba_accent_text" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/stream_preview_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="vertical">
+
+            <com.babatts.overlay.ui.preview.StreamCompositionView
+                android:id="@+id/view_stream_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/group_stream_preview_badges"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                app:chipSpacingHorizontal="6dp"
+                app:chipSpacingVertical="6dp">
+
+                <TextView
+                    android:id="@+id/badge_preview_state"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="4dp"
+                    android:text="@string/stream_preview_badge_preview"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                    android:textColor="@color/baba_text_secondary" />
+
+                <TextView
+                    android:id="@+id/badge_preview_video"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="4dp"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                    android:textColor="@color/baba_text_secondary"
+                    tools:text="9:16 · 720p · Fit" />
+
+                <TextView
+                    android:id="@+id/badge_preview_camera"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="4dp"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                    android:textColor="@color/baba_text_secondary"
+                    tools:text="Cam off" />
+
+                <TextView
+                    android:id="@+id/badge_preview_mic"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="4dp"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                    android:textColor="@color/baba_text_secondary"
+                    tools:text="Mic off" />
+
+                <TextView
+                    android:id="@+id/badge_preview_overlay"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill_status"
+                    android:backgroundTint="@color/baba_surface_inset"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="4dp"
+                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
+                    android:textColor="@color/baba_text_secondary"
+                    tools:text="TTS overlay on" />
+            </com.google.android.material.chip.ChipGroup>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_stream_preview_bubble_mode"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="@string/stream_preview_mode_message"
+                    android:textColor="@color/baba_text_primary"
+                    android:textSize="12sp"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="@color/baba_control_stroke" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_stream_preview_theme"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.25"
+                    android:ellipsize="end"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:maxLines="1"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="8dp"
+                    android:textColor="@color/baba_accent_text"
+                    android:textSize="12sp"
+                    app:backgroundTint="@color/baba_accent_soft"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="@color/baba_primary_soft_border"
+                    app:strokeWidth="1dp"
+                    tools:text="Theme: Ocean Blue" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/text_stream_preview_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/stream_preview_hint_default"
+                android:textColor="@color/baba_text_muted"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

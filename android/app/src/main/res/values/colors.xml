@@ -43,10 +43,6 @@
 
     <!-- Always-dark preview stages, same in both themes -->
     <color name="baba_stage_line">#8DD6FA</color>
-    <color name="baba_stage_muted">#52637A</color>
-
-    <!-- Frosted Glass Overlay Fallback -->
-    <color name="baba_overlay_bg">#0A1936</color>
 
     <!-- High-Contrast Ink Typography -->
     <color name="baba_text_primary">#0B1320</color>

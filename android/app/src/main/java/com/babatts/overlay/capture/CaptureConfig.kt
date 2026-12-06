@@ -616,6 +616,24 @@ object CaptureConfig {
         return CameraPipRect(leftNorm, topNorm, widthNorm, heightNorm)
     }
 
+    /** Corner radius in pixels matching [CameraPipFilterRender]'s rounded PiP shader. */
+    fun cameraPipCornerRadiusPx(
+        frameWidth: Int,
+        frameHeight: Int,
+        pipWidthPx: Float,
+        pipHeightPx: Float
+    ): Float {
+        val shortEdge = minOf(frameWidth.coerceAtLeast(1), frameHeight.coerceAtLeast(1)).toFloat()
+        return minOf(shortEdge * 0.025f, minOf(pipWidthPx * 0.5f, pipHeightPx * 0.5f))
+            .coerceAtLeast(0f)
+    }
+
+    /** Border width in pixels matching [CameraPipFilterRender]'s cyan stroke. */
+    fun cameraPipBorderPx(frameWidth: Int, frameHeight: Int): Float {
+        val shortEdge = minOf(frameWidth.coerceAtLeast(1), frameHeight.coerceAtLeast(1)).toFloat()
+        return (shortEdge * 0.004f).coerceAtLeast(2f)
+    }
+
     fun cornerForPosition(posX: Float, posY: Float, tolerance: Float = 0.04f): CameraPipCorner {
         val x = posX.coerceIn(0f, 1f)
         val y = posY.coerceIn(0f, 1f)

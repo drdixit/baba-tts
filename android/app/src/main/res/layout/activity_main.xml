@@ -1102,6 +1102,10 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
+                <include
+                    android:id="@+id/stream_preview_card"
+                    layout="@layout/view_stream_preview_card" />
+
                 <com.google.android.material.card.MaterialCardView
                     style="@style/Widget.BabaTTS.Card"
                     android:layout_width="match_parent"
@@ -1810,13 +1814,6 @@
                                     android:textStyle="bold"
                                     tools:text="Top Right · Medium" />
                             </LinearLayout>
-
-                            <com.babatts.overlay.ui.CameraPositionStageView
-                                android:id="@+id/view_camera_stage"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
-                                android:contentDescription="@string/cd_camera_stage" />
 
                             <TextView
                                 android:layout_width="match_parent"

@@ -15,7 +15,6 @@ import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -36,7 +35,6 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import com.babatts.overlay.R
 import com.babatts.overlay.capture.TtsSpeakingState
@@ -47,6 +45,8 @@ import com.babatts.overlay.tts.BabaSpeechEngine
 import com.babatts.overlay.ui.DualKawaseGlassDrawable
 import com.babatts.overlay.ui.MainActivity
 import com.babatts.overlay.ui.RoundedHighlightTextView
+import com.babatts.overlay.ui.preview.CompositionMath
+import com.babatts.overlay.ui.preview.OverlayTextStyle
 import com.babatts.overlay.youtube.YouTubeChatPoller
 import com.babatts.overlay.youtube.YouTubeMessageParser
 import kotlin.math.abs
@@ -734,8 +734,12 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
         }
 
         val safeBounds = getSafeDisplayBounds()
-        val defaultX = (safeBounds.right - dpToPx(300)).coerceAtLeast(safeBounds.left + dpToPx(16))
-        val defaultY = safeBounds.top + dpToPx(16)
+        val (defaultX, defaultY) = CompositionMath.defaultOverlayAnchor(
+            safeLeft = safeBounds.left,
+            safeTop = safeBounds.top,
+            safeRight = safeBounds.right,
+            density = resources.displayMetrics.density
+        )
         anchorX = prefs.getInt(PREF_X, defaultX)
         anchorY = prefs.getInt(PREF_Y, defaultY)
 
@@ -869,29 +873,14 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
     private fun applyFontSizeInternal(size: String) {
         currentFontSize = size
-        when (size) {
-            FONT_SIZE_SMALL -> {
-                textSubtitles?.textSize = 12f
-                textAuthor?.textSize = 12f
-                btnSkip?.textSize = 9f
-                btnBan?.textSize = 9f
-                btnMute?.textSize = 9f
-            }
-            FONT_SIZE_LARGE -> {
-                textSubtitles?.textSize = 19f
-                textAuthor?.textSize = 16f
-                btnSkip?.textSize = 11f
-                btnBan?.textSize = 11f
-                btnMute?.textSize = 11f
-            }
-            else -> {
-                textSubtitles?.textSize = 15f
-                textAuthor?.textSize = 13f
-                btnSkip?.textSize = 10f
-                btnBan?.textSize = 10f
-                btnMute?.textSize = 10f
-            }
-        }
+        OverlayTextStyle.applyTo(
+            context = this,
+            size = size,
+            style = currentFontStyle,
+            authorView = textAuthor,
+            subtitleView = textSubtitles,
+            btnSkip, btnBan, btnMute
+        )
     }
 
     /**
@@ -904,26 +893,14 @@ class FloatingOverlayService : Service(), BabaSpeechEngine.SpeechEventListener {
 
     private fun applyFontStyleInternal(style: String) {
         currentFontStyle = style
-        val fontResId = when (style) {
-            FONT_STYLE_INTER -> R.font.font_inter
-            FONT_STYLE_NUNITO -> R.font.font_nunito
-            FONT_STYLE_MONO -> R.font.font_jetbrains_mono
-            else -> R.font.font_plus_jakarta
-        }
-        val typeface = ResourcesCompat.getFont(this, fontResId)
-        val letterSpacing = if (style == FONT_STYLE_MONO) 0f else 0.01f
-
-        textAuthor?.apply {
-            setTypeface(typeface, Typeface.BOLD)
-            this.letterSpacing = letterSpacing
-        }
-        textSubtitles?.apply {
-            setTypeface(typeface, Typeface.NORMAL)
-            this.letterSpacing = letterSpacing
-        }
-        btnSkip?.setTypeface(typeface, Typeface.NORMAL)
-        btnBan?.setTypeface(typeface, Typeface.NORMAL)
-        btnMute?.setTypeface(typeface, Typeface.NORMAL)
+        OverlayTextStyle.applyTo(
+            context = this,
+            size = currentFontSize,
+            style = style,
+            authorView = textAuthor,
+            subtitleView = textSubtitles,
+            btnSkip, btnBan, btnMute
+        )
     }
 
     private fun updateOverlayLayout() {

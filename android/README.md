@@ -60,7 +60,7 @@ android/
 │   │   │   ├── youtube/                 # Live chat poller and message parser
 │   │   │   └── ui/
 │   │   │       ├── MainActivity.kt          # Controller dashboard
-│   │   │       └── CameraPositionStageView.kt # Interactive 9:16 / 16:9 PiP drag stage
+│   │   │       └── preview/                 # Stream composition preview, TextureView camera & math
 │   │   └── res/
 │   │       ├── layout/overlay_bubble.xml # Floating HUD layout (Bubble + Username + Message + Actions)
 │   │       ├── layout/activity_main.xml  # Interactive controller dashboard

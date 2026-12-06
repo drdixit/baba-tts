@@ -577,4 +577,25 @@ class CaptureConfigTest {
             }
         }
     }
+
+    @Test
+    fun pipCornerRadiusAndBorderMatchFilterRenderFormula() {
+        val pip = CaptureConfig.computeCameraPipRect(
+            frameWidth = 720,
+            frameHeight = 1280,
+            size = CameraPipSize.MEDIUM,
+            posX = 1f,
+            posY = 0f
+        )
+        val radius = CaptureConfig.cameraPipCornerRadiusPx(
+            frameWidth = 720,
+            frameHeight = 1280,
+            pipWidthPx = pip.widthNorm * 720f,
+            pipHeightPx = pip.heightNorm * 1280f
+        )
+        assertEquals(720f * 0.025f, radius, 0.01f)
+        assertEquals(720f * 0.004f, CaptureConfig.cameraPipBorderPx(720, 1280), 0.01f)
+        // Small frame clamps border to 2px minimum.
+        assertEquals(2f, CaptureConfig.cameraPipBorderPx(320, 320), 0.01f)
+    }
 }
