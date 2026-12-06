@@ -56,7 +56,14 @@ class YouTubeLiveApiTest {
                       "items": [
                         {
                           "id": "UC_test_channel_123",
-                          "snippet": { "title": "Baba Gaming" }
+                          "snippet": {
+                            "title": "Baba Gaming",
+                            "customUrl": "babagaming",
+                            "thumbnails": {
+                              "default": { "url": "https://yt3.ggpht.com/default.jpg" },
+                              "medium": { "url": "https://yt3.ggpht.com/medium.jpg" }
+                            }
+                          }
                         }
                       ]
                     }
@@ -67,6 +74,8 @@ class YouTubeLiveApiTest {
         val channel = api.fetchOwnChannel("tok-abc")
         assertEquals("UC_test_channel_123", channel.id)
         assertEquals("Baba Gaming", channel.title)
+        assertEquals("@babagaming", channel.handle)
+        assertEquals("https://yt3.ggpht.com/medium.jpg", channel.thumbnailUrl)
 
         val req = server.takeRequest()
         assertEquals("GET", req.method)

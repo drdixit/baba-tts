@@ -105,7 +105,7 @@ keyPassword=...
 ```
 - `android/keys/` is git-ignored: the keystore and its passwords must **never be committed or pushed**. Back them up somewhere else too (password manager, USB drive): without them no update can ever be installed over an existing copy.
 - Without that file, release builds come out unsigned.
-- Register the release key's SHA-1 for YouTube sign-in (see below).
+- YouTube sign-in uses one Android OAuth client (with custom URI scheme enabled) for debug and release builds (see below); release keys need no extra OAuth client registration.
 - Releases from v0.0.6-beta on are signed with this key; earlier betas were debug-signed, so they must be uninstalled once.
 
 ### Publishing a release
@@ -159,22 +159,22 @@ The app captures the Android display alongside internal audio (games + Baba TTS 
 
 The **Go Live** tab supports **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and reads your own live chat without a channel ID).
 
-- Sign-in opens Android's system Google account picker (`AccountPicker`) so you can choose any Gmail account on the device (even when another account is the default), then authorizes with Google Play Services (`AuthorizationClient`). No browser tab or custom URI scheme is needed.
-- **Switch account** lets you pick another Gmail account without losing the current channel until the new one is confirmed.
-- **Clear login** (on the Go Live card, in the Switch dialog, and in Settings) wipes saved YouTube login state, clears cached tokens, and revokes Play Services access. Access tokens live in memory only.
+- Sign-in opens **Google's sign-in page** in Custom Tabs (OAuth 2.0 with PKCE, redirect `com.babatts.overlay:/oauth2redirect`). Google presents both its **Google account picker** and its **YouTube channel / Brand Account picker**, so you can choose any channel under the same Gmail (including Brand Account channels).
+- **Switch** opens the YouTube channel switcher bottom sheet to switch to another channel on the same email, switch Google accounts, use a manual stream key, or sign out (**Clear login**). The current channel stays active until the new selection succeeds.
+- The refresh token is encrypted with an Android Keystore key and excluded from backups; access tokens live in memory only.
 
 > **Note:** If you only want to use the **stream-key** option (pasting a stream key or `rtmps://` URL directly), **none of the setup below is required**.
 
-Because Android OAuth clients are matched by package name and signing certificate SHA-1 (with no client secret shipped in the APK), each build key requires an Android OAuth client in your own Google Cloud project:
+Because Custom Tabs PKCE web sign-in uses one Android OAuth client across debug and release builds (with no client secret shipped in the APK), you only need one Android OAuth client in your own Google Cloud project:
 
 1. **Create a Google Cloud project** in the [Google Cloud Console](https://console.cloud.google.com/).
 2. **Enable the API:** Go to **APIs & Services → Library**, search for **YouTube Data API v3**, and click **Enable**.
 3. **Configure the OAuth consent screen:**
    - Go to **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Branding / Audience**).
-   - Choose **External** user type and keep publishing status in **Testing** mode.
+   - Choose **External** user type and keep publishing status in **Testing** mode *(note: in Testing mode Google expires OAuth refresh tokens after 7 days, prompting a quick re-sign-in; personal builds can move to In production if desired)*.
    - Add the `https://www.googleapis.com/auth/youtube` scope.
    - Add your Google account(s) under **Test users** (Google allows up to **100 test users** in Testing mode; during sign-in Google will display an *"unverified app"* warning that you can continue past).
-4. **Get your signing certificate SHA-1:**
+4. **Get a signing certificate SHA-1** (required when creating the Android client):
    - For local **debug** builds, inspect the Android debug keystore (`androiddebugkey`):
      ```bash
      # macOS / Linux
@@ -184,13 +184,13 @@ Because Android OAuth clients are matched by package name and signing certificat
      keytool -list -v -keystore "$env:USERPROFILE\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
      ```
      (Or run `./gradlew signingReport` inside `android/` and copy the `SHA1` under `Variant: debug`.)
-   - **Release builds** signed with a different keystore need their **own** Android OAuth client registered with the release keystore's SHA-1.
 5. **Create the Android OAuth client:**
    - Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
    - Application type: **Android**.
    - Package name: `com.babatts.overlay`.
    - SHA-1 certificate fingerprint: paste the SHA-1 from step 4.
-   - Save (no client ID needs to be pasted into the app; Play Services matches package name + SHA-1 automatically, though changes can take a few minutes to propagate).
+   - Under **Advanced settings**, tick **Enable custom URI scheme** (without it Google rejects `com.babatts.overlay:/oauth2redirect` with `Error 400: invalid_request`; if Google disables custom URI schemes in the future, switch to a Web client with an HTTPS App Link redirect).
+   - Save, then set the client ID in `YouTubeOAuth.CLIENT_ID` (`app/src/main/java/com/babatts/overlay/capture/youtube/YouTubeOAuth.kt`). Client IDs are public; there is no client secret. Changes can take a few minutes to propagate.
 
 ### Quota Notes
 - YouTube Data API v3 has a default quota of **10,000 units/day**.

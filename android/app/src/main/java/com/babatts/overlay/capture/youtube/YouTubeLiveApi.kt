@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit
 
 data class YouTubeChannelInfo(
     val id: String,
-    val title: String
+    val title: String,
+    val handle: String = "",
+    val thumbnailUrl: String = ""
 )
 
 data class YouTubeLiveStream(
@@ -151,7 +153,17 @@ class YouTubeLiveApi(
         }
         val first = items.getJSONObject(0)
         val id = first.optString("id", "").trim()
-        val title = first.optJSONObject("snippet")?.optString("title", "")?.trim().orEmpty()
+        val snippet = first.optJSONObject("snippet")
+        val title = snippet?.optString("title", "")?.trim().orEmpty()
+        val rawHandle = snippet?.optString("customUrl", "")?.trim().orEmpty()
+        val handle = if (rawHandle.isNotEmpty()) "@${rawHandle.trimStart('@')}" else ""
+        val thumbnails = snippet?.optJSONObject("thumbnails")
+        val thumbnailUrl = listOf("medium", "default", "high")
+            .firstNotNullOfOrNull { key ->
+                thumbnails?.optJSONObject(key)?.optString("url", "")?.trim()
+                    ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            }
+            .orEmpty()
         if (id.isEmpty()) {
             throw YouTubeApiException(
                 reason = YouTubeErrorReason.API_ERROR,
@@ -161,7 +173,9 @@ class YouTubeLiveApi(
         }
         return YouTubeChannelInfo(
             id = id,
-            title = title.ifEmpty { id }
+            title = title.ifEmpty { id },
+            handle = handle,
+            thumbnailUrl = thumbnailUrl
         )
     }
 

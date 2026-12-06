@@ -1,105 +1,121 @@
 package com.babatts.overlay
 
-import android.accounts.Account
 import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
-import com.babatts.overlay.capture.youtube.YouTubeLiveApi
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
-import com.google.android.gms.common.api.ApiException
-import com.google.android.gms.common.api.CommonStatusCodes
-import com.google.android.gms.common.api.Scope
-import com.google.android.gms.common.api.Status
+import com.babatts.overlay.capture.youtube.YouTubeOAuth
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
-import java.util.concurrent.TimeoutException
+import java.net.URLDecoder
 
 class YouTubeAuthHelperTest {
 
     @Test
-    fun buildAuthorizationRequestBindsExplicitAccountWhenProvided() {
-        val acct = Account("streamer@gmail.com", YouTubeAuthHelper.GOOGLE_ACCOUNT_TYPE)
-        val req = YouTubeAuthHelper.buildAuthorizationRequest(account = acct, chooseAccount = false)
-        assertSame(acct, req.account)
-        assertTrue(req.requestedScopes.contains(Scope(YouTubeLiveApi.YOUTUBE_SCOPE)))
+    fun codeChallengeMatchesRfc7636Example() {
+        assertEquals(
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            YouTubeOAuth.codeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        )
     }
 
     @Test
-    fun buildAuthorizationRequestWithoutAccountPromptsForAccount() {
-        val req = YouTubeAuthHelper.buildAuthorizationRequest(account = null, chooseAccount = true)
-        assertNull(req.account)
-        assertTrue(req.requestedScopes.contains(Scope(YouTubeLiveApi.YOUTUBE_SCOPE)))
-        assertEquals(AuthorizationRequest.Prompt.SELECT_ACCOUNT, req.prompt)
+    fun randomTokensAreUrlSafeAndUnique() {
+        val a = YouTubeOAuth.randomToken(48)
+        val b = YouTubeOAuth.randomToken(48)
+        assertNotEquals(a, b)
+        assertTrue(Regex("^[A-Za-z0-9_-]{64}$").matches(a))
     }
 
     @Test
-    fun sessionTokenMatchesAccountAndRejectsNullWildcard() {
-        YouTubeAuthHelper.setSessionToken("tok-unknown", null)
-        assertEquals("tok-unknown", YouTubeAuthHelper.cachedSessionToken(null))
-        assertNull(YouTubeAuthHelper.cachedSessionToken("first@gmail.com"))
-
-        YouTubeAuthHelper.setSessionToken("tok-1", "first@gmail.com")
-        assertEquals("tok-1", YouTubeAuthHelper.cachedSessionToken("first@gmail.com"))
-        assertNull(YouTubeAuthHelper.cachedSessionToken("second@gmail.com"))
-        assertNull(YouTubeAuthHelper.cachedSessionToken(null))
-
-        val genBefore = YouTubeAuthHelper.currentGeneration()
-        YouTubeAuthHelper.setSessionToken(null, null)
-        assertNull(YouTubeAuthHelper.cachedSessionToken("first@gmail.com"))
-        assertTrue(YouTubeAuthHelper.currentGeneration() > genBefore)
+    fun authorizationUrlForcesAccountAndBrandChannelChooserWithPkce() {
+        val url = YouTubeOAuth.authorizationUrl("st", "verifier")
+        val params = url.substringAfter('?').split('&').associate {
+            val (k, v) = it.split('=', limit = 2)
+            k to URLDecoder.decode(v, "UTF-8")
+        }
+        assertTrue(url.startsWith(YouTubeOAuth.AUTH_URL + "?"))
+        assertEquals(YouTubeOAuth.CLIENT_ID, params["client_id"])
+        assertEquals("com.babatts.overlay:/oauth2redirect", params["redirect_uri"])
+        assertEquals("code", params["response_type"])
+        assertEquals("https://www.googleapis.com/auth/youtube", params["scope"])
+        assertEquals("st", params["state"])
+        assertEquals("S256", params["code_challenge_method"])
+        assertEquals(YouTubeOAuth.codeChallenge("verifier"), params["code_challenge"])
+        assertEquals("select_account consent", params["prompt"])
+        assertNull(params["login_hint"])
+        assertTrue("spaces are %20, not +", !url.contains('+'))
     }
 
     @Test
-    fun commitSessionTokenIfGenerationCommitsOnlyWhenGenerationMatches() {
-        val startGen = YouTubeAuthHelper.setSessionToken("old-tok", "old@gmail.com")
-        val committedGen = YouTubeAuthHelper.commitSessionTokenIfGeneration(
-            expectedGen = startGen,
-            token = "new-tok",
-            accountName = "new@gmail.com"
-        )
-        assertEquals(startGen + 1, committedGen)
-        assertEquals(committedGen, YouTubeAuthHelper.currentGeneration())
-        assertEquals("new-tok", YouTubeAuthHelper.cachedSessionToken("new@gmail.com"))
-        assertNull(YouTubeAuthHelper.cachedSessionToken("old@gmail.com"))
+    fun tokenRequestParamsBuildCodeAndRefreshPayloads() {
+        val codeParams = YouTubeOAuth.codeExchangeParams("auth-code", "pkce-verifier")
+        assertEquals(YouTubeOAuth.CLIENT_ID, codeParams["client_id"])
+        assertEquals("auth-code", codeParams["code"])
+        assertEquals("pkce-verifier", codeParams["code_verifier"])
+        assertEquals("com.babatts.overlay:/oauth2redirect", codeParams["redirect_uri"])
+        assertEquals("authorization_code", codeParams["grant_type"])
 
-        // If generation was superseded (e.g. Clear login), stale commit must fail and not overwrite cache
-        val staleResult = YouTubeAuthHelper.commitSessionTokenIfGeneration(
-            expectedGen = startGen,
-            token = "stale-tok",
-            accountName = "stale@gmail.com"
-        )
-        assertNull(staleResult)
-        assertEquals("new-tok", YouTubeAuthHelper.cachedSessionToken("new@gmail.com"))
-        assertNull(YouTubeAuthHelper.cachedSessionToken("stale@gmail.com"))
+        val refreshParams = YouTubeOAuth.refreshParams("ref-tok")
+        assertEquals(YouTubeOAuth.CLIENT_ID, refreshParams["client_id"])
+        assertEquals("ref-tok", refreshParams["refresh_token"])
+        assertEquals("refresh_token", refreshParams["grant_type"])
     }
 
     @Test
-    fun mapAuthFailureMessageCoversPlayServicesIoAndTimeoutErrors() {
+    fun redirectNeedsMatchingState() {
         assertEquals(
-            YouTubeAuthHelper.MSG_OAUTH_NOT_CONFIGURED,
-            YouTubeAuthHelper.mapAuthFailureMessage(ApiException(Status(CommonStatusCodes.DEVELOPER_ERROR)))
-        )
-        assertEquals(
-            YouTubeAuthHelper.MSG_CANCELLED,
-            YouTubeAuthHelper.mapAuthFailureMessage(ApiException(Status(CommonStatusCodes.CANCELED)))
+            YouTubeOAuth.Redirect.Code("abc"),
+            YouTubeOAuth.parseRedirect(mapOf("state" to "s1", "code" to "abc"), "s1")
         )
         assertEquals(
-            YouTubeAuthHelper.MSG_NETWORK,
-            YouTubeAuthHelper.mapAuthFailureMessage(ApiException(Status(CommonStatusCodes.NETWORK_ERROR)))
+            YouTubeOAuth.Redirect.Failed("state_mismatch"),
+            YouTubeOAuth.parseRedirect(mapOf("state" to "evil", "code" to "abc"), "s1")
         )
         assertEquals(
-            YouTubeAuthHelper.MSG_NETWORK,
-            YouTubeAuthHelper.mapAuthFailureMessage(IOException("offline"))
+            YouTubeOAuth.Redirect.Failed("state_mismatch"),
+            YouTubeOAuth.parseRedirect(mapOf("state" to "s1", "code" to "abc"), null)
         )
         assertEquals(
-            YouTubeAuthHelper.MSG_NETWORK,
-            YouTubeAuthHelper.mapAuthFailureMessage(TimeoutException("timed out"))
+            YouTubeOAuth.Redirect.Denied,
+            YouTubeOAuth.parseRedirect(mapOf("state" to "s1", "error" to "access_denied"), "s1")
         )
-        assertTrue(
-            YouTubeAuthHelper.mapAuthFailureMessage(ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED)))
-                .contains("Google account")
+        assertEquals(
+            YouTubeOAuth.Redirect.Failed("missing_code"),
+            YouTubeOAuth.parseRedirect(mapOf("state" to "s1"), "s1")
         )
+    }
+
+    @Test
+    fun parsesTokenAndErrorResponses() {
+        val t = YouTubeOAuth.parseTokens("""{"access_token":"a","expires_in":3599,"refresh_token":"r"}""")!!
+        assertEquals("a", t.accessToken)
+        assertEquals(3599L, t.expiresInSeconds)
+        assertEquals("r", t.refreshToken)
+        assertNull(YouTubeOAuth.parseTokens("""{"access_token":"a","refresh_token":null}""")!!.refreshToken)
+        assertNull(YouTubeOAuth.parseTokens("""{"error":"invalid_grant"}"""))
+        assertNull(YouTubeOAuth.parseTokens("not json"))
+        assertEquals("invalid_grant", YouTubeOAuth.parseError("""{"error":"invalid_grant"}"""))
+        assertNull(YouTubeOAuth.parseError("<html>"))
+    }
+
+    @Test
+    fun isRedirectAcceptsOnlyExactCustomSchemeAndPath() {
+        val good = java.net.URI.create("com.babatts.overlay:/oauth2redirect?code=1&state=2")
+        assertTrue(YouTubeOAuth.isRedirect(good.scheme, good.host, good.path))
+        val badHost = java.net.URI.create("com.babatts.overlay://host/oauth2redirect")
+        assertFalse(YouTubeOAuth.isRedirect(badHost.scheme, badHost.host, badHost.path))
+        val badScheme = java.net.URI.create("https://example.com/oauth2redirect")
+        assertFalse(YouTubeOAuth.isRedirect(badScheme.scheme, badScheme.host, badScheme.path))
+        assertFalse(YouTubeAuthHelper.isRedirect(null))
+    }
+
+    @Test
+    fun mapAuthFailureMessageHandlesAuthAndNetworkExceptions() {
+        assertEquals("Custom error", YouTubeAuthHelper.mapAuthFailureMessage(YouTubeAuthHelper.AuthException("Custom error")))
+        assertEquals(YouTubeAuthHelper.MSG_NETWORK, YouTubeAuthHelper.mapAuthFailureMessage(IOException("offline")))
+        assertTrue(YouTubeAuthHelper.mapAuthFailureMessage(IllegalStateException("boom")).contains("boom"))
     }
 }

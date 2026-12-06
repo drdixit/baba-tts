@@ -119,6 +119,11 @@
         <item name="android:color">@color/baba_primary_soft</item>
     </style>
 
+    <style name="ShapeAppearanceOverlay.BabaTTS.Circle" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
+
     <style name="Widget.BabaTTS.BottomNav" parent="Widget.Material3.BottomNavigationView">
         <item name="android:background">@color/baba_chrome_bg</item>
         <item name="backgroundTint">@color/baba_chrome_bg</item>

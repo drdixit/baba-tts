@@ -39,6 +39,8 @@ object ScreenCaptureManager {
     private const val PREF_YT_SIGNED_IN = "capture_yt_signed_in"
     private const val PREF_YT_CHANNEL_ID = "capture_yt_channel_id"
     private const val PREF_YT_CHANNEL_TITLE = "capture_yt_channel_title"
+    private const val PREF_YT_CHANNEL_HANDLE = "capture_yt_channel_handle"
+    private const val PREF_YT_CHANNEL_THUMBNAIL = "capture_yt_channel_thumbnail"
     private const val PREF_YT_ACCOUNT_NAME = "capture_yt_account_name"
     private const val PREF_YT_LIVE_STREAM_ID = "capture_yt_live_stream_id"
     private const val PREF_YT_BROADCAST_TITLE = "capture_yt_broadcast_title"
@@ -292,16 +294,20 @@ object ScreenCaptureManager {
         context: Context,
         channelId: String,
         channelTitle: String,
-        accountName: String? = null
+        accountName: String? = null,
+        channelHandle: String = "",
+        channelThumbnailUrl: String = ""
     ) {
         val channelChanged = loadYouTubeChannelId(context) != channelId.trim()
         getPrefs(context).edit()
             // A reusable live stream belongs to one channel.
             .apply { if (channelChanged) remove(PREF_YT_LIVE_STREAM_ID) }
-            .putString(PREF_YT_ACCOUNT_NAME, accountName)
+            .putString(PREF_YT_ACCOUNT_NAME, accountName?.takeIf { it.isNotBlank() })
             .putBoolean(PREF_YT_SIGNED_IN, true)
             .putString(PREF_YT_CHANNEL_ID, channelId.trim())
             .putString(PREF_YT_CHANNEL_TITLE, channelTitle.trim())
+            .putString(PREF_YT_CHANNEL_HANDLE, channelHandle.trim())
+            .putString(PREF_YT_CHANNEL_THUMBNAIL, channelThumbnailUrl.trim())
             .apply()
     }
 
@@ -310,12 +316,14 @@ object ScreenCaptureManager {
             .putBoolean(PREF_YT_SIGNED_IN, false)
             .remove(PREF_YT_CHANNEL_ID)
             .remove(PREF_YT_CHANNEL_TITLE)
+            .remove(PREF_YT_CHANNEL_HANDLE)
+            .remove(PREF_YT_CHANNEL_THUMBNAIL)
             .remove(PREF_YT_ACCOUNT_NAME)
             .remove(PREF_YT_LIVE_STREAM_ID)
             .apply()
     }
 
-    /** Google account chosen at sign-in, when Google reported it. */
+    /** Google account chosen at sign-in, when reported by older Play Services builds. */
     fun loadYouTubeAccountName(context: Context): String? {
         return getPrefs(context).getString(PREF_YT_ACCOUNT_NAME, null)?.takeIf { it.isNotBlank() }
     }
@@ -326,6 +334,14 @@ object ScreenCaptureManager {
 
     fun loadYouTubeChannelTitle(context: Context): String {
         return getPrefs(context).getString(PREF_YT_CHANNEL_TITLE, "").orEmpty()
+    }
+
+    fun loadYouTubeChannelHandle(context: Context): String {
+        return getPrefs(context).getString(PREF_YT_CHANNEL_HANDLE, "").orEmpty()
+    }
+
+    fun loadYouTubeChannelThumbnail(context: Context): String {
+        return getPrefs(context).getString(PREF_YT_CHANNEL_THUMBNAIL, "").orEmpty()
     }
 
     fun loadYouTubeLiveStreamId(context: Context): String? {
