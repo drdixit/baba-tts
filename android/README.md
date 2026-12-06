@@ -159,13 +159,13 @@ The app captures the Android display alongside internal audio (games + Baba TTS 
 
 The **Go Live** tab supports **Sign in with YouTube** (creates and binds a YouTube Live broadcast automatically via the YouTube Data API v3, and reads your own live chat without a channel ID).
 
-- Sign-in opens **Google's sign-in page** in Custom Tabs (OAuth 2.0 with PKCE, redirect `com.babatts.overlay:/oauth2redirect`). Google presents both its **Google account picker** and its **YouTube channel / Brand Account picker**, so you can choose any channel under the same Gmail (including Brand Account channels).
-- **Switch** opens the YouTube channel switcher bottom sheet to switch to another channel on the same email, switch Google accounts, use a manual stream key, or sign out (**Clear login**). The current channel stays active until the new selection succeeds.
+- Sign-in opens **Google's sign-in page** in an external browser (Chrome or a browser chosen from the picker when multiple browsers are installed; OAuth 2.0 with PKCE, redirect `com.babatts.overlay:/oauth2redirect`). Google presents both its **Google account picker** and its **YouTube channel / Brand Account picker**, so you can choose any channel under the same Gmail (including Brand Account channels).
+- **Switch** opens the YouTube channel switcher bottom sheet to switch to another channel on the same email, switch Google accounts, use a manual stream key, or sign out (**Sign out**). The current channel stays active until the new selection succeeds.
 - The refresh token is encrypted with an Android Keystore key and excluded from backups; access tokens live in memory only.
 
 > **Note:** If you only want to use the **stream-key** option (pasting a stream key or `rtmps://` URL directly), **none of the setup below is required**.
 
-Because Custom Tabs PKCE web sign-in uses one Android OAuth client across debug and release builds (with no client secret shipped in the APK), you only need one Android OAuth client in your own Google Cloud project:
+Because external-browser PKCE web sign-in uses one Android OAuth client across debug and release builds (with no client secret shipped in the APK), you only need one Android OAuth client in your own Google Cloud project:
 
 1. **Create a Google Cloud project** in the [Google Cloud Console](https://console.cloud.google.com/).
 2. **Enable the API:** Go to **APIs & Services → Library**, search for **YouTube Data API v3**, and click **Enable**.

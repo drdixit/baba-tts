@@ -388,71 +388,29 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="0dp"
+                                    android:visibility="gone"
                                     app:cardBackgroundColor="@color/baba_surface_inset"
                                     app:cardCornerRadius="12dp"
                                     app:cardElevation="0dp"
                                     app:strokeColor="@color/baba_card_border"
                                     app:strokeWidth="1dp">
 
-                                <LinearLayout
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:orientation="vertical"
-                                    android:padding="12dp">
-
-                                    <LinearLayout
-                                        android:id="@+id/yt_account_signed_out_row"
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:gravity="center_vertical"
-                                        android:orientation="horizontal">
-
-                                        <ImageView
-                                            android:layout_width="32dp"
-                                            android:layout_height="32dp"
-                                            android:background="@drawable/bg_yt_avatar_circle"
-                                            android:importantForAccessibility="no"
-                                            android:padding="7dp"
-                                            android:src="@drawable/ic_person_pip"
-                                            app:tint="@color/baba_primary_dark" />
-
-                                        <LinearLayout
-                                            android:layout_width="0dp"
-                                            android:layout_height="wrap_content"
-                                            android:layout_marginStart="10dp"
-                                            android:layout_weight="1"
-                                            android:orientation="vertical">
-
-                                            <TextView
-                                                android:layout_width="match_parent"
-                                                android:layout_height="wrap_content"
-                                                android:text="@string/capture_yt_account_signed_out_title"
-                                                android:textColor="@color/baba_text_primary"
-                                                android:textSize="13.5sp"
-                                                android:textStyle="bold" />
-
-                                            <TextView
-                                                android:layout_width="match_parent"
-                                                android:layout_height="wrap_content"
-                                                android:layout_marginTop="2dp"
-                                                android:text="@string/capture_yt_account_signed_out"
-                                                android:textColor="@color/baba_text_secondary"
-                                                android:textSize="12sp" />
-                                        </LinearLayout>
-                                    </LinearLayout>
-
                                     <LinearLayout
                                         android:id="@+id/yt_account_signed_in_row"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
+                                        android:baselineAligned="false"
                                         android:gravity="center_vertical"
                                         android:minHeight="48dp"
                                         android:orientation="horizontal"
-                                        android:visibility="gone">
+                                        android:paddingStart="12dp"
+                                        android:paddingTop="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:paddingBottom="10dp">
 
                                         <FrameLayout
-                                            android:layout_width="40dp"
-                                            android:layout_height="40dp">
+                                            android:layout_width="36dp"
+                                            android:layout_height="36dp">
 
                                             <TextView
                                                 android:id="@+id/text_capture_yt_monogram"
@@ -462,7 +420,7 @@
                                                 android:gravity="center"
                                                 android:importantForAccessibility="no"
                                                 android:textColor="@color/baba_primary_dark"
-                                                android:textSize="16sp"
+                                                android:textSize="15sp"
                                                 android:textStyle="bold"
                                                 tools:text="Y" />
 
@@ -486,49 +444,26 @@
                                             android:layout_weight="1"
                                             android:orientation="vertical">
 
-                                            <LinearLayout
+                                            <TextView
+                                                android:id="@+id/text_capture_yt_channel"
                                                 android:layout_width="match_parent"
                                                 android:layout_height="wrap_content"
-                                                android:gravity="center_vertical"
-                                                android:orientation="horizontal">
-
-                                                <TextView
-                                                    android:id="@+id/text_capture_yt_channel"
-                                                    android:layout_width="0dp"
-                                                    android:layout_height="wrap_content"
-                                                    android:layout_weight="1"
-                                                    android:ellipsize="end"
-                                                    android:maxLines="1"
-                                                    android:textColor="@color/baba_text_primary"
-                                                    android:textSize="14.5sp"
-                                                    android:textStyle="bold" />
-
-                                                <TextView
-                                                    android:id="@+id/pill_capture_yt_status"
-                                                    android:layout_width="wrap_content"
-                                                    android:layout_height="wrap_content"
-                                                    android:layout_marginStart="6dp"
-                                                    android:background="@drawable/bg_pill_status"
-                                                    android:backgroundTint="@color/baba_green_soft"
-                                                    android:paddingStart="7dp"
-                                                    android:paddingTop="2dp"
-                                                    android:paddingEnd="7dp"
-                                                    android:paddingBottom="2dp"
-                                                    android:text="@string/capture_yt_status_connected"
-                                                    android:textAppearance="@style/TextAppearance.BabaTTS.MonoBadge"
-                                                    android:textColor="@color/baba_green_text"
-                                                    android:textSize="11sp" />
-                                            </LinearLayout>
+                                                android:ellipsize="end"
+                                                android:maxLines="1"
+                                                android:textColor="@color/baba_text_primary"
+                                                android:textSize="14.5sp"
+                                                android:textStyle="bold" />
 
                                             <TextView
                                                 android:id="@+id/text_capture_yt_subtitle"
                                                 android:layout_width="match_parent"
                                                 android:layout_height="wrap_content"
-                                                android:layout_marginTop="2dp"
+                                                android:layout_marginTop="1dp"
                                                 android:ellipsize="end"
                                                 android:maxLines="1"
                                                 android:textColor="@color/baba_text_secondary"
-                                                android:textSize="12sp" />
+                                                android:textSize="12sp"
+                                                android:visibility="gone" />
                                         </LinearLayout>
 
                                         <com.google.android.material.button.MaterialButton
@@ -542,6 +477,7 @@
                                             android:minHeight="48dp"
                                             android:paddingStart="12dp"
                                             android:paddingEnd="10dp"
+                                            android:contentDescription="@string/cd_yt_switch_channel"
                                             android:text="@string/btn_yt_switch_channel"
                                             android:textColor="@color/baba_accent_text"
                                             android:textSize="12.5sp"
@@ -554,20 +490,19 @@
                                             app:iconSize="16dp"
                                             app:iconTint="@color/baba_accent_text" />
                                     </LinearLayout>
-
-                                    <TextView
-                                        android:id="@+id/text_capture_yt_error"
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:background="@drawable/bg_pill_status"
-                                        android:backgroundTint="@color/baba_error_soft"
-                                        android:padding="8dp"
-                                        android:textColor="@color/baba_error_text"
-                                        android:textSize="12sp"
-                                        android:visibility="gone" />
-                                </LinearLayout>
                             </com.google.android.material.card.MaterialCardView>
+
+                            <TextView
+                                android:id="@+id/text_capture_yt_error"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_pill_status"
+                                android:backgroundTint="@color/baba_error_soft"
+                                android:padding="10dp"
+                                android:textColor="@color/baba_error_text"
+                                android:textSize="12sp"
+                                android:visibility="gone" />
 
                             <LinearLayout
                                 android:id="@+id/capture_signed_in_section"

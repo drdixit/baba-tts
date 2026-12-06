@@ -1,7 +1,10 @@
 package com.babatts.overlay
 
+import com.babatts.overlay.capture.youtube.BrowserLauncher
+import com.babatts.overlay.capture.youtube.BrowserLauncher.BrowserCandidate
 import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
 import com.babatts.overlay.capture.youtube.YouTubeOAuth
+import com.babatts.overlay.ui.YouTubeChannelSheet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -117,5 +120,75 @@ class YouTubeAuthHelperTest {
         assertEquals("Custom error", YouTubeAuthHelper.mapAuthFailureMessage(YouTubeAuthHelper.AuthException("Custom error")))
         assertEquals(YouTubeAuthHelper.MSG_NETWORK, YouTubeAuthHelper.mapAuthFailureMessage(IOException("offline")))
         assertTrue(YouTubeAuthHelper.mapAuthFailureMessage(IllegalStateException("boom")).contains("boom"))
+    }
+
+    @Test
+    fun browserSelectionExcludesSelfDeduplicatesAndPutsChromeFirst() {
+        val raw = listOf(
+            BrowserCandidate("com.babatts.overlay", ".Redirect", "Baba TTS"),
+            BrowserCandidate("android", ".ResolverActivity", "Android"),
+            BrowserCandidate("org.mozilla.firefox", ".App", "Firefox"),
+            BrowserCandidate("com.brave.browser", ".Main", "Brave"),
+            BrowserCandidate("com.android.chrome", ".Main", "Chrome"),
+            BrowserCandidate("com.android.chrome", ".Webapp", "Chrome Duplicate"),
+            BrowserCandidate("com.chrome.beta", ".Main", "Chrome Beta"),
+            BrowserCandidate("", ".Empty", "Empty"),
+            BrowserCandidate("com.opera.browser", ".Opera", " ")
+        )
+        val picked = BrowserLauncher.selectBrowsers(raw, "com.babatts.overlay")
+        assertEquals(
+            listOf(
+                "com.android.chrome",
+                "com.chrome.beta",
+                "com.brave.browser",
+                "com.opera.browser",
+                "org.mozilla.firefox"
+            ),
+            picked.map { it.packageName }
+        )
+        assertEquals("com.opera.browser", picked[3].label)
+    }
+
+    @Test
+    fun browserSelectionPutsDeviceDefaultFirstWhenSet() {
+        val raw = listOf(
+            BrowserCandidate("com.android.chrome", ".Main", "Chrome"),
+            BrowserCandidate("org.mozilla.firefox", ".App", "Firefox"),
+            BrowserCandidate("com.sec.android.app.sbrowser", ".Main", "Samsung Internet")
+        )
+        val picked = BrowserLauncher.selectBrowsers(
+            raw,
+            ownPackageName = "com.babatts.overlay",
+            defaultPackageName = "org.mozilla.firefox"
+        )
+        assertEquals(
+            listOf("org.mozilla.firefox", "com.android.chrome", "com.sec.android.app.sbrowser"),
+            picked.map { it.packageName }
+        )
+        // Ignored "android" resolver default falls back cleanly to Chrome-first ordering.
+        val pickedResolver = BrowserLauncher.selectBrowsers(
+            raw,
+            ownPackageName = "com.babatts.overlay",
+            defaultPackageName = "android"
+        )
+        assertEquals("com.android.chrome", pickedResolver.first().packageName)
+    }
+
+    @Test
+    fun channelSubtitleFormatsHandleAndReconnectCleanly() {
+        assertEquals("Sign in again", YouTubeChannelSheet.formatSubtitle("@babaji", needsReconnect = true, "Sign in again"))
+        assertEquals("@babaji", YouTubeChannelSheet.formatSubtitle(" @babaji ", needsReconnect = false, "Sign in again"))
+        assertEquals("", YouTubeChannelSheet.formatSubtitle("   ", needsReconnect = false, "Sign in again"))
+    }
+
+    @Test
+    fun redirectAcceptancePreventsStaleBrowserCollidingWithBusyFlow() {
+        // Active browser hand-off matches even while START_CAPTURE is waiting.
+        assertTrue(YouTubeOAuth.shouldAcceptRedirect("s1", activeBrowserState = "s1", otherFlowBusy = true))
+        // Late redirect succeeds when app is idle.
+        assertTrue(YouTubeOAuth.shouldAcceptRedirect("s1", activeBrowserState = null, otherFlowBusy = false))
+        // Stale redirect is rejected while a silent Go Live or newer flow is busy.
+        assertFalse(YouTubeOAuth.shouldAcceptRedirect("s1", activeBrowserState = null, otherFlowBusy = true))
+        assertFalse(YouTubeOAuth.shouldAcceptRedirect("s1", activeBrowserState = "s2", otherFlowBusy = true))
     }
 }

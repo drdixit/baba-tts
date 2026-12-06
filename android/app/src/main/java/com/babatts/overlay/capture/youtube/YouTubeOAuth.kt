@@ -96,6 +96,20 @@ object YouTubeOAuth {
         return if (code.isNullOrEmpty()) Redirect.Failed("missing_code") else Redirect.Code(code)
     }
 
+    /**
+     * Allows an incoming OAuth redirect when it matches the active browser hand-off state OR when
+     * no other auth/capture preparation flow is busy (preventing a stale external browser tab
+     * from colliding with a new silent Go Live or capture prep flow).
+     */
+    fun shouldAcceptRedirect(
+        redirectState: String?,
+        activeBrowserState: String?,
+        otherFlowBusy: Boolean
+    ): Boolean {
+        val matchesActive = !activeBrowserState.isNullOrEmpty() && redirectState == activeBrowserState
+        return matchesActive || !otherFlowBusy
+    }
+
     data class Tokens(val accessToken: String, val expiresInSeconds: Long, val refreshToken: String?)
 
     /** Parses a token endpoint response; null if it holds no access token. */

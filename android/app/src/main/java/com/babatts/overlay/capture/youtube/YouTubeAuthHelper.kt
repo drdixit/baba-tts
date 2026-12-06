@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.babatts.overlay.capture.AndroidKeyStoreStreamKeyCipher
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -87,12 +89,12 @@ object YouTubeAuthHelper {
     fun beginSignIn(context: Context): Uri {
         val state = YouTubeOAuth.randomToken(16)
         val verifier = YouTubeOAuth.randomToken(48)
-        prefs(context).edit()
-            .putString(PREF_PENDING_STATE, state)
-            .putString(PREF_PENDING_VERIFIER, verifier)
-            .putLong(PREF_PENDING_STARTED_AT, System.currentTimeMillis())
-            .apply()
-        return Uri.parse(YouTubeOAuth.authorizationUrl(state, verifier))
+        prefs(context).edit {
+            putString(PREF_PENDING_STATE, state)
+            putString(PREF_PENDING_VERIFIER, verifier)
+            putLong(PREF_PENDING_STARTED_AT, System.currentTimeMillis())
+        }
+        return YouTubeOAuth.authorizationUrl(state, verifier).toUri()
     }
 
     private fun pendingState(context: Context): String? {
@@ -122,11 +124,11 @@ object YouTubeAuthHelper {
     }
 
     fun cancelPendingSignIn(context: Context) {
-        prefs(context).edit()
-            .remove(PREF_PENDING_STATE)
-            .remove(PREF_PENDING_VERIFIER)
-            .remove(PREF_PENDING_STARTED_AT)
-            .apply()
+        prefs(context).edit {
+            remove(PREF_PENDING_STATE)
+            remove(PREF_PENDING_VERIFIER)
+            remove(PREF_PENDING_STARTED_AT)
+        }
     }
 
     /**
@@ -162,7 +164,7 @@ object YouTubeAuthHelper {
         synchronized(stateLock) {
             if (expectedGen != null && generation != expectedGen) return false
             generation++
-            prefs(context).edit().putString(PREF_REFRESH_TOKEN, encrypted).apply()
+            prefs(context).edit { putString(PREF_REFRESH_TOKEN, encrypted) }
             cachedToken = signIn.accessToken
             cachedExpiresAt = signIn.expiresAtElapsed
             return true
@@ -204,7 +206,7 @@ object YouTubeAuthHelper {
                     cachedExpiresAt = SystemClock.elapsedRealtime() + tokens.expiresInSeconds * 1000
                     tokens.refreshToken?.let { rotated ->
                         AndroidKeyStoreStreamKeyCipher.encrypt(rotated)?.let {
-                            prefs(context).edit().putString(PREF_REFRESH_TOKEN, it).apply()
+                            prefs(context).edit { putString(PREF_REFRESH_TOKEN, it) }
                         }
                     }
                 }
@@ -227,7 +229,7 @@ object YouTubeAuthHelper {
         synchronized(stateLock) {
             val p = prefs(context)
             if (gen == generation && p.getString(PREF_REFRESH_TOKEN, null) == encrypted) {
-                p.edit().remove(PREF_REFRESH_TOKEN).apply()
+                p.edit { remove(PREF_REFRESH_TOKEN) }
             }
         }
     }
@@ -259,7 +261,7 @@ object YouTubeAuthHelper {
             cachedExpiresAt = 0L
             val p = prefs(context)
             encrypted = p.getString(PREF_REFRESH_TOKEN, null)
-            p.edit().remove(PREF_REFRESH_TOKEN).apply()
+            p.edit { remove(PREF_REFRESH_TOKEN) }
         }
         cancelPendingSignIn(context)
         if (encrypted == null && access == null) return

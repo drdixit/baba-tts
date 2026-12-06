@@ -1,7 +1,6 @@
 package com.babatts.overlay.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -28,8 +27,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Renders the connected YouTube channel avatar/monogram and presents the Material 3
- * channel-switcher BottomSheet ([show]).
+ * Renders the slim connected YouTube channel avatar/subtitle and presents the compact
+ * Material 3 channel-switcher BottomSheet ([show]).
  */
 object YouTubeChannelSheet {
 
@@ -52,21 +51,31 @@ object YouTubeChannelSheet {
         .followSslRedirects(false)
         .build()
 
-    fun formatSubtitle(context: Context, handle: String, needsReconnect: Boolean): String = when {
-        needsReconnect -> context.getString(R.string.capture_yt_subtitle_reconnect)
-        handle.isNotBlank() -> context.getString(R.string.capture_yt_subtitle_channel_handle, handle)
-        else -> context.getString(R.string.capture_yt_subtitle_channel)
+    /** Secondary line under channel title: reconnect warning if needed, else `@handle`, else blank. */
+    fun formatSubtitle(handle: String, needsReconnect: Boolean, reconnectLabel: String): String = when {
+        needsReconnect -> reconnectLabel
+        handle.isNotBlank() -> handle.trim()
+        else -> ""
     }
 
-    fun applyStatusPill(context: Context, pill: TextView, needsReconnect: Boolean) {
-        if (needsReconnect) {
-            pill.setText(R.string.capture_yt_status_reconnect)
-            pill.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.baba_warning_bg))
-            pill.setTextColor(ContextCompat.getColor(context, R.color.baba_warning_text))
+    fun bindSubtitle(context: Context, view: TextView, handle: String, needsReconnect: Boolean) {
+        val text = formatSubtitle(
+            handle = handle,
+            needsReconnect = needsReconnect,
+            reconnectLabel = context.getString(R.string.capture_yt_status_reconnect)
+        )
+        if (text.isEmpty()) {
+            view.text = ""
+            view.visibility = View.GONE
         } else {
-            pill.setText(R.string.capture_yt_status_connected)
-            pill.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(context, R.color.baba_green_soft))
-            pill.setTextColor(ContextCompat.getColor(context, R.color.baba_green_text))
+            view.text = text
+            view.setTextColor(
+                ContextCompat.getColor(
+                    context,
+                    if (needsReconnect) R.color.baba_warning_text else R.color.baba_text_secondary
+                )
+            )
+            view.visibility = View.VISIBLE
         }
     }
 
@@ -180,10 +189,9 @@ object YouTubeChannelSheet {
     ): BottomSheetDialog {
         val sheetBinding = DialogYoutubeChannelSheetBinding.inflate(inflater)
         sheetBinding.sheetYtChannelTitle.text = channelTitle.ifBlank {
-            context.getString(R.string.capture_yt_subtitle_channel)
+            context.getString(R.string.capture_yt_channel_fallback)
         }
-        sheetBinding.sheetYtChannelSubtitle.text = formatSubtitle(context, channelHandle, needsReconnect)
-        applyStatusPill(context, sheetBinding.sheetYtStatusPill, needsReconnect)
+        bindSubtitle(context, sheetBinding.sheetYtChannelSubtitle, channelHandle, needsReconnect)
         bindAvatar(
             context = context,
             avatarView = sheetBinding.sheetYtAvatar,
@@ -251,9 +259,11 @@ object YouTubeChannelSheet {
         val file = File(dir, "${sha256Hex(url)}.img")
         if (file.isFile && file.length() in 1..MAX_AVATAR_BYTES) {
             BitmapFactory.decodeFile(file.absolutePath)?.let { bmp ->
-                if (cacheGeneration.get() == genAtRequest) {
-                    memoryCache.put(url, bmp)
-                    return bmp
+                synchronized(inFlightLock) {
+                    if (cacheGeneration.get() == genAtRequest) {
+                        memoryCache.put(url, bmp)
+                        return bmp
+                    }
                 }
                 return null
             }

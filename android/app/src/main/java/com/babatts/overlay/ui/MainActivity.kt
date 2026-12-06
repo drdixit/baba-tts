@@ -36,14 +36,15 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.ScrollView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
 import com.babatts.overlay.R
 import com.babatts.overlay.capture.BroadcastPrivacy
@@ -66,10 +67,12 @@ import com.babatts.overlay.ui.preview.CompositionMath
 import com.babatts.overlay.ui.preview.OverlayTextStyle
 import com.babatts.overlay.ui.preview.PreviewInputs
 import com.babatts.overlay.ui.preview.StreamPreviewController
+import com.babatts.overlay.capture.youtube.BrowserLauncher
 import com.babatts.overlay.capture.youtube.YouTubeApiException
-import com.babatts.overlay.capture.youtube.YouTubeErrorReason
 import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
+import com.babatts.overlay.capture.youtube.YouTubeErrorReason
 import com.babatts.overlay.capture.youtube.YouTubeLiveApi
+import com.babatts.overlay.capture.youtube.YouTubeOAuth
 import com.babatts.overlay.databinding.ActivityMainBinding
 import com.babatts.overlay.databinding.DialogSettingsBinding
 import com.babatts.overlay.databinding.DialogUpdateProgressBinding
@@ -109,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_YT_PREPARING = "state_yt_preparing"
         private const val STATE_YT_AWAITING_LAUNCHER = "state_yt_awaiting_launcher"
         private const val STATE_YT_BROWSER_OPEN = "state_yt_browser_open"
+        private const val STATE_YT_ACTIVE_BROWSER_STATE = "state_yt_active_browser_state"
         private const val STATE_YT_PENDING_URL = "state_yt_pending_url"
         private const val STATE_YT_PENDING_BROADCAST = "state_yt_pending_broadcast"
         private const val STATE_YT_PENDING_CREATED_BY_APP = "state_yt_pending_created_by_app"
@@ -229,8 +233,11 @@ class MainActivity : AppCompatActivity() {
     // In-memory only: never persisted to disk.
     @Volatile
     private var ytAccessToken: String? = null
-    /** Google's sign-in page is open in Custom Tabs; returning without a redirect cancels. */
+    /** Google's sign-in page is open in an external browser; returning without a redirect resets UI. */
     private var ytBrowserAuthOpen = false
+    /** OAuth state token of the active browser hand-off, or null once timed out / completed. */
+    private var ytActiveBrowserState: String? = null
+    private var ytBrowserPickerDialog: AlertDialog? = null
     private var ytAuthInFlight = false
     private var ytAuthPendingPurpose = YtAuthPurpose.SIGN_IN
     private var ytAuthErrorMessage: String? = null
@@ -381,8 +388,12 @@ class MainActivity : AppCompatActivity() {
 
     private val ytBrowserCancelRunnable = Runnable {
         if (!ytBrowserAuthOpen) return@Runnable
-        ytBrowserAuthOpen = false
-        handleYouTubeAuthFailure(YouTubeAuthHelper.MSG_CANCELLED)
+        // Reset UI without wiping pending OAuth state: switching briefly back from the external
+        // browser must still allow a late redirect if the user finishes sign-in in the browser.
+        resetYouTubeAuthFlow(
+            message = getString(R.string.yt_sign_in_incomplete),
+            cancelPending = false
+        )
     }
 
     private val captureProjectionLauncher = registerForActivityResult(
@@ -512,6 +523,7 @@ class MainActivity : AppCompatActivity() {
         preparingYoutubeBroadcast = state.getBoolean(STATE_YT_PREPARING, false)
         ytAwaitingLauncher = state.getBoolean(STATE_YT_AWAITING_LAUNCHER, false)
         ytBrowserAuthOpen = !incomingAuthRedirect && state.getBoolean(STATE_YT_BROWSER_OPEN, false)
+        ytActiveBrowserState = state.getString(STATE_YT_ACTIVE_BROWSER_STATE)
         pendingYoutubeStreamUrl = state.getString(STATE_YT_PENDING_URL)
         pendingYoutubeBroadcastId = state.getString(STATE_YT_PENDING_BROADCAST)
         pendingBroadcastCreatedByApp = state.getBoolean(STATE_YT_PENDING_CREATED_BY_APP, false)
@@ -523,6 +535,7 @@ class MainActivity : AppCompatActivity() {
                 ytAuthPendingPurpose == YtAuthPurpose.START_CAPTURE
             ytAuthInFlight = false
             preparingYoutubeBroadcast = false
+            ytActiveBrowserState = null
             if (wasStartingCapture && captureLaunchSeq < 0) {
                 captureLaunchInFlight = false
                 capturePrepErrorMessage = "YouTube setup was interrupted. Tap Go Live again."
@@ -578,6 +591,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_YT_PREPARING, preparingYoutubeBroadcast)
         outState.putBoolean(STATE_YT_AWAITING_LAUNCHER, ytAwaitingLauncher)
         outState.putBoolean(STATE_YT_BROWSER_OPEN, ytBrowserAuthOpen)
+        outState.putString(STATE_YT_ACTIVE_BROWSER_STATE, ytActiveBrowserState)
         outState.putString(STATE_YT_PENDING_URL, pendingYoutubeStreamUrl)
         outState.putString(STATE_YT_PENDING_BROADCAST, pendingYoutubeBroadcastId)
         outState.putBoolean(STATE_YT_PENDING_CREATED_BY_APP, pendingBroadcastCreatedByApp)
@@ -821,8 +835,12 @@ class MainActivity : AppCompatActivity() {
         // Open dialogs would leak when the activity is rebuilt, e.g. for a theme change.
         stopDialog?.dismiss()
         stopDialog = null
-        openDialog?.dismiss()
+        val previousOpenDialog = openDialog
         openDialog = null
+        previousOpenDialog?.dismiss()
+        val previousPickerDialog = ytBrowserPickerDialog
+        ytBrowserPickerDialog = null
+        previousPickerDialog?.dismiss()
         ytChannelSheet?.dismiss()
         ytChannelSheet = null
         mainHandler.removeCallbacks(ytBrowserCancelRunnable)
@@ -3191,6 +3209,10 @@ class MainActivity : AppCompatActivity() {
         useStreamKey = switchToKey
         ytAccessToken = null
         ytBrowserAuthOpen = false
+        ytActiveBrowserState = null
+        val previousPicker = ytBrowserPickerDialog
+        ytBrowserPickerDialog = null
+        previousPicker?.dismiss()
         mainHandler.removeCallbacks(ytBrowserCancelRunnable)
         ytAuthErrorMessage = null
         capturePrepErrorMessage = null
@@ -3222,6 +3244,7 @@ class MainActivity : AppCompatActivity() {
             else handleYouTubeAuthFailure(getString(R.string.yt_error_left_app))
             return
         }
+        ytActiveBrowserState = null
         try {
             youtubeApiExecutor.execute {
                 val result = YouTubeAuthHelper.silentTokenBlocking(applicationContext)
@@ -3250,20 +3273,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun isOnScreen(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
-    /** Opens Google's OAuth page in Custom Tabs, showing Gmail + YouTube channel/Brand Account picker. */
+    /** Opens Google's OAuth page in an external browser (Chrome / user-chosen browser app). */
     private fun openGoogleSignInPage() {
-        val uri = YouTubeAuthHelper.beginSignIn(this)
-        try {
-            ytAwaitingLauncher = true
-            ytBrowserAuthOpen = true
-            mainHandler.removeCallbacks(ytBrowserCancelRunnable)
-            CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, uri)
-        } catch (_: Exception) {
-            ytBrowserAuthOpen = false
-            ytAwaitingLauncher = false
-            YouTubeAuthHelper.cancelPendingSignIn(this)
-            handleYouTubeAuthFailure(getString(R.string.yt_error_no_browser))
-        }
+        val previous = ytBrowserPickerDialog
+        ytBrowserPickerDialog = null
+        previous?.dismiss()
+        var pendingLaunchState: String? = null
+        var pickerDialog: AlertDialog? = null
+        pickerDialog = BrowserLauncher.openAuthInExternalBrowser(
+            context = this,
+            inflater = layoutInflater,
+            createAuthUri = {
+                YouTubeAuthHelper.beginSignIn(this).also { uri ->
+                    pendingLaunchState = uri.getQueryParameter("state")
+                }
+            },
+            onBeforeLaunch = {
+                ytActiveBrowserState = pendingLaunchState
+                ytAwaitingLauncher = true
+                ytBrowserAuthOpen = true
+                mainHandler.removeCallbacks(ytBrowserCancelRunnable)
+            },
+            onLaunchFailed = {
+                handleYouTubeAuthFailure(getString(R.string.yt_error_no_browser))
+            },
+            onPickerCancelled = {
+                if (ytBrowserPickerDialog === pickerDialog) {
+                    resetYouTubeAuthFlow(cancelPending = false)
+                }
+            },
+            onDialogDismissed = {
+                if (ytBrowserPickerDialog === pickerDialog) ytBrowserPickerDialog = null
+            }
+        )
+        ytBrowserPickerDialog = pickerDialog
     }
 
     private fun handleYouTubeAuthRedirect(intent: Intent?): Boolean {
@@ -3273,29 +3316,43 @@ class MainActivity : AppCompatActivity() {
         intent.data = null
         // Never change the signed-in channel under a running capture.
         if (ScreenCaptureService.isRunning) {
-            ytBrowserAuthOpen = false
-            ytAwaitingLauncher = false
-            ytAuthInFlight = false
-            mainHandler.removeCallbacks(ytBrowserCancelRunnable)
-            updateCaptureYouTubeUi()
-            updateCaptureStatusUi()
+            resetYouTubeAuthFlow(cancelPending = false)
+            return false
+        }
+        val redirectState = data?.getQueryParameter("state")
+        val matchesActiveBrowser =
+            !ytActiveBrowserState.isNullOrEmpty() && redirectState == ytActiveBrowserState
+        val otherFlowBusy = (ytAuthInFlight && ytBrowserPickerDialog == null) ||
+            preparingYoutubeBroadcast ||
+            captureLaunchInFlight
+        if (!YouTubeOAuth.shouldAcceptRedirect(redirectState, ytActiveBrowserState, otherFlowBusy)) {
+            YouTubeAuthHelper.cancelPendingSignIn(this)
             return false
         }
         val verifier = YouTubeAuthHelper.claimPendingSignIn(this, data)
         val redirect = data
         if (verifier == null || redirect == null) {
-            ytBrowserAuthOpen = false
-            ytAwaitingLauncher = false
-            ytAuthInFlight = false
-            preparingYoutubeBroadcast = false
-            captureLaunchInFlight = false
-            mainHandler.removeCallbacks(ytBrowserCancelRunnable)
-            updateCaptureYouTubeUi()
-            updateCaptureStatusUi()
+            resetYouTubeAuthFlow(
+                message = getString(R.string.yt_error_sign_in_expired),
+                cancelPending = true
+            )
             return false
         }
+        // Dismiss any stale browser picker before completing the claimed redirect so picking a
+        // browser afterward cannot start a competing sign-in or trigger cancellation timeouts.
+        val activePicker = ytBrowserPickerDialog
+        ytBrowserPickerDialog = null
+        activePicker?.dismiss()
+        // If an earlier onResume timeout cancelled the Go Live attempt, finish this late redirect
+        // as sign-in only rather than unexpectedly launching screen capture.
+        if (!matchesActiveBrowser) {
+            ytAuthPendingPurpose = YtAuthPurpose.SIGN_IN
+        }
+        ytActiveBrowserState = null
         ytBrowserAuthOpen = false
         ytAwaitingLauncher = false
+        ytAuthErrorMessage = null
+        capturePrepErrorMessage = null
         mainHandler.removeCallbacks(ytBrowserCancelRunnable)
         ytAuthInFlight = true
         if (ytAuthPendingPurpose == YtAuthPurpose.START_CAPTURE) {
@@ -3384,21 +3441,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleYouTubeAuthFailure(message: String) {
+        resetYouTubeAuthFlow(message = message, cancelPending = true)
+    }
+
+    private fun resetYouTubeAuthFlow(
+        message: String? = null,
+        cancelPending: Boolean = true
+    ) {
         ytAuthInFlight = false
         ytAwaitingLauncher = false
         ytBrowserAuthOpen = false
+        ytActiveBrowserState = null
         mainHandler.removeCallbacks(ytBrowserCancelRunnable)
-        YouTubeAuthHelper.cancelPendingSignIn(this)
+        if (cancelPending) YouTubeAuthHelper.cancelPendingSignIn(this)
         if (ytAuthPendingPurpose == YtAuthPurpose.START_CAPTURE) {
             preparingYoutubeBroadcast = false
             captureLaunchInFlight = false
             captureOverlayOffWarning = null
-            capturePrepErrorMessage = message
+            if (message != null) capturePrepErrorMessage = message
         } else {
-            ytAuthErrorMessage = message
+            if (message != null) ytAuthErrorMessage = message
         }
-        updateCaptureYouTubeUi()
-        updateCaptureStatusUi()
+        if (!isFinishing && !isDestroyed) {
+            updateCaptureYouTubeUi()
+            updateCaptureStatusUi()
+        }
     }
 
     private fun finishSignedInChannelOnWorker(
@@ -3691,11 +3758,7 @@ class MainActivity : AppCompatActivity() {
         val signedIn = ScreenCaptureManager.isYouTubeSignedIn(this)
 
         binding.captureSignedInSection.visibility = if (signedIn) View.VISIBLE else View.GONE
-        binding.ytAccountSignedInRow.visibility = if (signedIn) View.VISIBLE else View.GONE
-        binding.ytAccountSignedOutRow.visibility = if (signedIn) View.GONE else View.VISIBLE
-        // Signed out, the main button signs in and the stream-key link switches back to it.
-        binding.layoutCaptureYtAccount.visibility =
-            if (!signedIn && useStreamKey) View.GONE else View.VISIBLE
+        binding.layoutCaptureYtAccount.visibility = if (signedIn) View.VISIBLE else View.GONE
         if (signedIn) {
             val channelTitle = ScreenCaptureManager.loadYouTubeChannelTitle(this)
                 .ifBlank { ScreenCaptureManager.loadYouTubeChannelId(this) }
@@ -3703,12 +3766,7 @@ class MainActivity : AppCompatActivity() {
             val thumbnailUrl = ScreenCaptureManager.loadYouTubeChannelThumbnail(this)
             val needsReconnect = !YouTubeAuthHelper.hasStoredSignIn(this)
             binding.textCaptureYtChannel.text = channelTitle
-            binding.textCaptureYtSubtitle.text = YouTubeChannelSheet.formatSubtitle(
-                this,
-                channelHandle,
-                needsReconnect
-            )
-            YouTubeChannelSheet.applyStatusPill(this, binding.pillCaptureYtStatus, needsReconnect)
+            YouTubeChannelSheet.bindSubtitle(this, binding.textCaptureYtSubtitle, channelHandle, needsReconnect)
             YouTubeChannelSheet.bindAvatar(
                 context = this,
                 avatarView = binding.imgCaptureYtAvatar,
@@ -3721,6 +3779,12 @@ class MainActivity : AppCompatActivity() {
             binding.imgCaptureYtAvatar.tag = null
             binding.imgCaptureYtAvatar.setImageDrawable(null)
             binding.imgCaptureYtAvatar.visibility = View.GONE
+        }
+        val desiredTop = if (signedIn) dpToPx(8) else 0
+        if ((binding.textCaptureYtError.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin != desiredTop) {
+            binding.textCaptureYtError.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                topMargin = desiredTop
+            }
         }
         binding.captureYtBroadcastSection.visibility = if (useExistingBroadcast) View.GONE else View.VISIBLE
         binding.captureExistingSection.visibility = if (useExistingBroadcast) View.VISIBLE else View.GONE
