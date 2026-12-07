@@ -1,6 +1,11 @@
 import React from 'react';
 import type { ChatMessage as ChatMessageType } from '../shared/types';
 import { getDeterministicColor } from '../shared/colors';
+import {
+  buildDisplayTokens,
+  isAuthorSpeakingAtTime,
+  splitSpeechBoundaries,
+} from '../shared/speechSync.ts';
 
 interface ChatMessageProps {
   message: ChatMessageType;
@@ -61,139 +66,20 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({ message, currentAu
     return message.authorColor || getDeterministicColor(message.authorName, 'dark');
   }, [message.authorName, message.authorColor, variant]);
 
-  const boundaries = React.useMemo(() => {
-    return (message.wordBoundaries && message.wordBoundaries.length > 0)
-      ? message.wordBoundaries
-      : message.text.split(' ').map((text, i) => ({ text, audioOffset: i * 0.3, duration: 0.3, textOffset: undefined }));
-  }, [message.wordBoundaries, message.text]);
+  const { authorBoundaries, messageBoundaries, isPureEmoji } = React.useMemo(
+    () => splitSpeechBoundaries(message.authorName, message.text, message.wordBoundaries),
+    [message.authorName, message.text, message.wordBoundaries],
+  );
 
-  const isDirectSpeech = message.authorName.toUpperCase() === 'BABA';
-  const numAuthorWords = React.useMemo(() => isDirectSpeech ? 0 : message.authorName.trim().split(/\s+/).length + 1, [message.authorName, isDirectSpeech]);
-  const prefixLength = React.useMemo(() => isDirectSpeech ? 0 : `${message.authorName} says `.length, [message.authorName, isDirectSpeech]);
+  const displayTokens = React.useMemo(
+    () => buildDisplayTokens(message.text, isPureEmoji, messageBoundaries),
+    [message.text, isPureEmoji, messageBoundaries],
+  );
 
-  const authorBoundaries = React.useMemo(() => {
-    if (isDirectSpeech || !message.wordBoundaries || message.wordBoundaries.length === 0) return [];
-    if (message.wordBoundaries[0]?.textOffset !== undefined) {
-      return message.wordBoundaries.filter(w => (w.textOffset ?? 0) < prefixLength);
-    }
-    const saysIndex = message.wordBoundaries.findIndex(
-      (w, idx) => idx < 8 && w.text.trim().toLowerCase().replace(/[^\w]/g, '') === 'says'
-    );
-    if (saysIndex !== -1) {
-      return message.wordBoundaries.slice(0, saysIndex + 1);
-    }
-    return message.wordBoundaries.length > numAuthorWords ? message.wordBoundaries.slice(0, numAuthorWords) : [];
-  }, [message.wordBoundaries, prefixLength, numAuthorWords, isDirectSpeech]);
-
-  const messageBoundaries = React.useMemo(() => {
-    if (!message.wordBoundaries || message.wordBoundaries.length === 0) return boundaries;
-    if (isDirectSpeech) return message.wordBoundaries;
-
-    let sliced = message.wordBoundaries;
-    const hasOffset = message.wordBoundaries[0]?.textOffset !== undefined;
-
-    // 1. If text offset is available from Azure or SAPI5, filter by prefixLength
-    if (hasOffset) {
-      sliced = message.wordBoundaries.filter(w => (w.textOffset ?? 0) >= prefixLength);
-    } else {
-      // 2. Token-based exact matching: locate the word "says" in the first 8 tokens
-      const saysIndex = message.wordBoundaries.findIndex(
-        (w, idx) => idx < 8 && w.text.trim().toLowerCase().replace(/[^\w]/g, '') === 'says'
-      );
-
-      if (saysIndex !== -1 && saysIndex + 1 < message.wordBoundaries.length) {
-        sliced = message.wordBoundaries.slice(saysIndex + 1);
-      } else if (message.wordBoundaries.length > numAuthorWords) {
-        sliced = message.wordBoundaries.slice(numAuthorWords);
-      }
-
-      // Safety guard in fallback mode: Never allow a leading "says" token to leak into message display
-      while (sliced.length > 0 && sliced[0].text.trim().toLowerCase().replace(/[^\w]/g, '') === 'says') {
-        sliced = sliced.slice(1);
-      }
-    }
-
-    return sliced.length > 0 ? sliced : boundaries;
-  }, [message.wordBoundaries, boundaries, prefixLength, numAuthorWords, isDirectSpeech]);
-
-  const isPureEmoji = React.useMemo(() => {
-    return !/[a-zA-Z0-9\p{L}\p{N}]/u.test(message.text);
-  }, [message.text]);
-
-  interface DisplayToken {
-    text: string;
-    word?: typeof boundaries[0];
-    anchorIndex: number;
-    isEmoji: boolean;
-  }
-
-  const displayTokens = React.useMemo<DisplayToken[]>(() => {
-    const rawTokens = message.text.trim().split(/\s+/).filter(Boolean);
-    if (rawTokens.length === 0) return [];
-
-    if (isPureEmoji) {
-      return rawTokens.map(t => ({
-        text: t,
-        anchorIndex: 0,
-        isEmoji: true,
-      }));
-    }
-
-    // Align visual tokens from message.text with spoken messageBoundaries
-    let boundIdx = 0;
-    let lastAnchor = 0;
-    const tokens: DisplayToken[] = [];
-
-    for (const token of rawTokens) {
-      const normToken = token.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-      if (normToken.length === 0) {
-        tokens.push({
-          text: token,
-          anchorIndex: lastAnchor,
-          isEmoji: true,
-        });
-        continue;
-      }
-
-      let matchIdx = -1;
-      for (let j = boundIdx; j < Math.min(boundIdx + 4, messageBoundaries.length); j++) {
-        const normBound = messageBoundaries[j].text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-        if (normBound && (normToken.includes(normBound) || normBound.includes(normToken))) {
-          matchIdx = j;
-          break;
-        }
-      }
-
-      if (matchIdx !== -1) {
-        boundIdx = matchIdx;
-        lastAnchor = boundIdx;
-        tokens.push({
-          text: token,
-          word: messageBoundaries[boundIdx],
-          anchorIndex: boundIdx,
-          isEmoji: false,
-        });
-        boundIdx++;
-      } else {
-        tokens.push({
-          text: token,
-          anchorIndex: lastAnchor,
-          isEmoji: false,
-        });
-      }
-    }
-
-    return tokens;
-  }, [message.text, isPureEmoji, messageBoundaries]);
-
-  const isAuthorSpeaking = React.useMemo(() => {
-    return authorBoundaries.some(word =>
-      message.status === 'speaking' &&
-      currentAudioTime !== undefined &&
-      currentAudioTime >= word.audioOffset &&
-      currentAudioTime < (word.audioOffset + word.duration + 0.1)
-    );
-  }, [authorBoundaries, message.status, currentAudioTime]);
+  const isAuthorSpeaking = React.useMemo(
+    () => isAuthorSpeakingAtTime(message.status, currentAudioTime, authorBoundaries, messageBoundaries),
+    [message.status, currentAudioTime, authorBoundaries, messageBoundaries],
+  );
 
   return (
     <>
@@ -283,22 +169,20 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({ message, currentAu
                     }
 
                     const isDone = message.status === 'done' || message.status === 'skipped';
-                    const itemsToRender = displayTokens.length > 0
-                      ? displayTokens
-                      : messageBoundaries.map((w, idx) => ({ text: w.text, word: w, anchorIndex: idx, isEmoji: false }));
 
-                    return itemsToRender.map((item, i) => {
+                    return displayTokens.map((item, i) => {
                       let isHighlighted: boolean;
                       let isPast: boolean;
+                      const anchorWord = item.word ?? messageBoundaries[item.anchorIndex];
 
                       if (isPureEmoji) {
                         isHighlighted = message.status === 'speaking';
                         isPast = isDone;
-                      } else if (item.word) {
+                      } else if (anchorWord) {
                         isHighlighted = activeWordIndex === item.anchorIndex;
                         isPast = isDone || (activeWordIndex !== -1
                           ? item.anchorIndex < activeWordIndex
-                          : (message.status === 'speaking' && currentAudioTime !== undefined && currentAudioTime > (item.word.audioOffset + (item.word.duration || 0.25))));
+                          : (message.status === 'speaking' && currentAudioTime !== undefined && currentAudioTime > (anchorWord.audioOffset + (anchorWord.duration || 0.25))));
                       } else {
                         isHighlighted = activeWordIndex === item.anchorIndex;
                         isPast = isDone || (activeWordIndex !== -1 && activeWordIndex > item.anchorIndex);
@@ -366,7 +250,7 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({ message, currentAu
                       return (
                         <React.Fragment key={i}>
                           {content}
-                          {variant === 'inline' && i < itemsToRender.length - 1 ? ' ' : ''}
+                          {variant === 'inline' && i < displayTokens.length - 1 ? ' ' : ''}
                         </React.Fragment>
                       );
                     });

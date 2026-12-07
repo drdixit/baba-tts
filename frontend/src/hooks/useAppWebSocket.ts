@@ -105,6 +105,7 @@ export function useAppWebSocket(playAudio: boolean = false) {
               status: 'speaking',
               wordBoundaries: data.wordBoundaries
             });
+            setCurrentAudioTime(0);
 
             if (rafRef.current !== null) {
               cancelAnimationFrame(rafRef.current);

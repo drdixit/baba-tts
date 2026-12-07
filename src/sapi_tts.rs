@@ -63,7 +63,7 @@ pub fn estimate_word_boundaries(text: &str, duration_secs: f64) -> Vec<WordBound
         let char_offset = text[search_start..].find(word).map(|pos| {
             let abs_pos = search_start + pos;
             search_start = abs_pos + word.len();
-            text[..abs_pos].chars().count()
+            text[..abs_pos].encode_utf16().count()
         });
 
         boundaries.push(WordBoundary {
@@ -450,6 +450,17 @@ mod tests {
         assert_eq!(boundaries[2].text, "hello");
         // Character index of "hello" is 5 + 4 + 1 = 10
         assert_eq!(boundaries[2].text_offset, Some(10));
+    }
+
+    #[test]
+    fn test_estimate_word_boundaries_surrogate_pair_utf16() {
+        let text = "🔥Baba says hello";
+        let boundaries = estimate_word_boundaries(text, 1.5);
+        assert_eq!(boundaries.len(), 3);
+        assert_eq!(boundaries[0].text_offset, Some(0));
+        // "🔥" takes 2 UTF-16 code units, matching JavaScript string.length
+        assert_eq!(boundaries[1].text_offset, Some(7));
+        assert_eq!(boundaries[2].text_offset, Some(12));
     }
 
     #[tokio::test]

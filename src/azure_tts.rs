@@ -128,7 +128,7 @@ impl AzureTtsClient {
         ws_stream.send(Message::Text(synth_message.into())).await?;
 
         // 3. Build SSML payload and send
-        let ssml = build_ssml(text, voice_name);
+        let (ssml, offset_mapper) = build_ssml_with_offset_mapper(text, voice_name);
         let ssml_message = format!(
             "Path: ssml\r\nX-RequestId: {}\r\nX-Timestamp: {}\r\nContent-Type: application/ssml+xml\r\n\r\n{}",
             request_id, timestamp, ssml
@@ -172,12 +172,15 @@ impl AzureTtsClient {
                                                         .text
                                                         .map(|t| t.text)
                                                         .unwrap_or_default();
+                                                    let normalized_text_offset = data
+                                                        .text_offset
+                                                        .and_then(|raw| offset_mapper.ssml_to_plain_utf16(raw));
                                                     word_boundaries.push(WordBoundary {
                                                         text: word_text,
                                                         // 10,000,000 ticks per second = 10,000 ticks per millisecond
                                                         audio_offset: data.offset_ticks as f64 / 10_000_000.0,
                                                         duration: data.duration_ticks as f64 / 10_000_000.0,
-                                                        text_offset: data.text_offset,
+                                                        text_offset: normalized_text_offset,
                                                     });
                                                 }
                                             }
@@ -250,22 +253,89 @@ pub fn get_iso_timestamp() -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", y, m, d, hours, mins, secs, millis)
 }
 
-pub fn build_ssml(text: &str, voice_name: &str) -> String {
-    let escaped_text = text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;");
+pub struct SsmlOffsetMapper {
+    prefix_utf16_len: usize,
+    body_to_plain_utf16: Vec<usize>,
+}
 
-    format!(
+impl SsmlOffsetMapper {
+    /// Maps an Azure WordBoundary `textOffset` (UTF-16 code-unit index in SSML)
+    /// back to the corresponding UTF-16 code-unit index in the plain spoken text.
+    pub fn ssml_to_plain_utf16(&self, ssml_offset: usize) -> Option<usize> {
+        let body_offset = ssml_offset.checked_sub(self.prefix_utf16_len)?;
+        self.body_to_plain_utf16.get(body_offset).copied()
+    }
+}
+
+fn xml_entity(ch: char) -> Option<&'static str> {
+    match ch {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' => Some("&quot;"),
+        '\'' => Some("&apos;"),
+        _ => None,
+    }
+}
+
+fn push_escaped_xml(out: &str, buf: &mut String) {
+    for ch in out.chars() {
+        if let Some(ent) = xml_entity(ch) {
+            buf.push_str(ent);
+        } else {
+            buf.push(ch);
+        }
+    }
+}
+
+/// Builds the Azure SSML payload along with a mapper that converts SSML UTF-16
+/// offsets returned by `WordBoundary` metadata back to plain-text UTF-16 offsets.
+pub fn build_ssml_with_offset_mapper(text: &str, voice_name: &str) -> (String, SsmlOffsetMapper) {
+    let mut escaped_voice = String::with_capacity(voice_name.len());
+    push_escaped_xml(voice_name, &mut escaped_voice);
+
+    let ssml_prefix = format!(
         "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xmlns:mstts='http://www.w3.org/2001/mstts' xml:lang='en-US'>\
            <voice name='{}'>\
-             <prosody rate='0%' pitch='0%'>{}</prosody>\
-           </voice>\
-         </speak>",
-        voice_name, escaped_text
+             <prosody rate='0%' pitch='0%'>",
+        escaped_voice
+    );
+    let prefix_utf16_len = ssml_prefix.encode_utf16().count();
+
+    let mut escaped_text = String::with_capacity(text.len());
+    let mut body_to_plain_utf16 = Vec::with_capacity(text.len());
+    let mut plain_utf16 = 0usize;
+
+    for ch in text.chars() {
+        let plain_len = ch.len_utf16();
+
+        if let Some(ent) = xml_entity(ch) {
+            escaped_text.push_str(ent);
+            for _ in 0..ent.len() {
+                body_to_plain_utf16.push(plain_utf16);
+            }
+        } else {
+            escaped_text.push(ch);
+            for unit in 0..plain_len {
+                body_to_plain_utf16.push(plain_utf16 + unit);
+            }
+        }
+
+        plain_utf16 += plain_len;
+    }
+
+    let ssml = format!("{}{}</prosody></voice></speak>", ssml_prefix, escaped_text);
+    (
+        ssml,
+        SsmlOffsetMapper {
+            prefix_utf16_len,
+            body_to_plain_utf16,
+        },
     )
+}
+
+pub fn build_ssml(text: &str, voice_name: &str) -> String {
+    build_ssml_with_offset_mapper(text, voice_name).0
 }
 
 #[cfg(test)]
@@ -282,6 +352,70 @@ mod tests {
         assert!(ssml.contains("&quot;great&quot;"));
         assert!(ssml.contains("&apos;show&apos;"));
         assert!(ssml.contains("<voice name='hi-IN-MadhurNeural'>"));
+    }
+
+    #[test]
+    fn test_ssml_offset_mapper_plain_and_escaped() {
+        let text = "Tom & Jerry says hello world";
+        let (ssml, mapper) = build_ssml_with_offset_mapper(text, "hi-IN-MadhurNeural");
+
+        // Locate words inside the generated SSML by UTF-16 code-unit offset
+        let ssml_tom = ssml[..ssml.find("Tom").unwrap()].encode_utf16().count();
+        let ssml_amp = ssml[..ssml.find("&amp;").unwrap()].encode_utf16().count();
+        let ssml_jerry = ssml[..ssml.find("Jerry").unwrap()].encode_utf16().count();
+        let ssml_says = ssml[..ssml.find("says").unwrap()].encode_utf16().count();
+        let ssml_hello = ssml[..ssml.find("hello").unwrap()].encode_utf16().count();
+
+        assert_eq!(mapper.ssml_to_plain_utf16(ssml_tom), Some(0));
+        assert_eq!(mapper.ssml_to_plain_utf16(ssml_amp), Some(text.find('&').unwrap()));
+        assert_eq!(
+            mapper.ssml_to_plain_utf16(ssml_jerry),
+            Some(text.find("Jerry").unwrap())
+        );
+        assert_eq!(
+            mapper.ssml_to_plain_utf16(ssml_says),
+            Some(text.find("says").unwrap())
+        );
+        assert_eq!(
+            mapper.ssml_to_plain_utf16(ssml_hello),
+            Some(text.find("hello").unwrap())
+        );
+
+        // Offsets inside the SSML header or closing tags return None
+        assert_eq!(mapper.ssml_to_plain_utf16(0), None);
+        assert_eq!(mapper.ssml_to_plain_utf16(ssml.encode_utf16().count() - 5), None);
+    }
+
+    #[test]
+    fn test_ssml_offset_mapper_unicode() {
+        let text = "@Bábá says नमस्ते world";
+        let (ssml, mapper) = build_ssml_with_offset_mapper(text, "en-US-AriaNeural");
+
+        let ssml_says = ssml[..ssml.find("says").unwrap()].encode_utf16().count();
+        let ssml_namaste = ssml[..ssml.find("नमस्ते").unwrap()].encode_utf16().count();
+
+        assert_eq!(
+            mapper.ssml_to_plain_utf16(ssml_says),
+            Some(text[..text.find("says").unwrap()].encode_utf16().count())
+        );
+        assert_eq!(
+            mapper.ssml_to_plain_utf16(ssml_namaste),
+            Some(text[..text.find("नमस्ते").unwrap()].encode_utf16().count())
+        );
+    }
+
+    #[test]
+    fn test_ssml_offset_mapper_surrogate_pairs() {
+        let text = "🔥Baba says hello 🌍!";
+        let (ssml, mapper) = build_ssml_with_offset_mapper(text, "en-US-AriaNeural");
+
+        let ssml_baba = ssml[..ssml.find("Baba").unwrap()].encode_utf16().count();
+        let ssml_says = ssml[..ssml.find("says").unwrap()].encode_utf16().count();
+        let ssml_hello = ssml[..ssml.find("hello").unwrap()].encode_utf16().count();
+
+        assert_eq!(mapper.ssml_to_plain_utf16(ssml_baba), Some(2));
+        assert_eq!(mapper.ssml_to_plain_utf16(ssml_says), Some(7));
+        assert_eq!(mapper.ssml_to_plain_utf16(ssml_hello), Some(12));
     }
 
     #[tokio::test]
