@@ -51,30 +51,45 @@ object YouTubeChannelSheet {
         .followSslRedirects(false)
         .build()
 
-    /** Secondary line under channel title: reconnect warning if needed, else `@handle`, else blank. */
-    fun formatSubtitle(handle: String, needsReconnect: Boolean, reconnectLabel: String): String = when {
+    /** Secondary line under channel title: stream-key badge, reconnect warning, `@handle`, or blank. */
+    fun formatSubtitle(
+        handle: String,
+        needsReconnect: Boolean,
+        reconnectLabel: String,
+        usingStreamKey: Boolean = false,
+        streamKeyLabel: String = ""
+    ): String = when {
+        usingStreamKey && streamKeyLabel.isNotBlank() -> streamKeyLabel
         needsReconnect -> reconnectLabel
         handle.isNotBlank() -> handle.trim()
         else -> ""
     }
 
-    fun bindSubtitle(context: Context, view: TextView, handle: String, needsReconnect: Boolean) {
+    fun bindSubtitle(
+        context: Context,
+        view: TextView,
+        handle: String,
+        needsReconnect: Boolean,
+        usingStreamKey: Boolean = false
+    ) {
         val text = formatSubtitle(
             handle = handle,
             needsReconnect = needsReconnect,
-            reconnectLabel = context.getString(R.string.capture_yt_status_reconnect)
+            reconnectLabel = context.getString(R.string.capture_yt_status_reconnect),
+            usingStreamKey = usingStreamKey,
+            streamKeyLabel = context.getString(R.string.capture_yt_status_stream_key)
         )
         if (text.isEmpty()) {
             view.text = ""
             view.visibility = View.GONE
         } else {
             view.text = text
-            view.setTextColor(
-                ContextCompat.getColor(
-                    context,
-                    if (needsReconnect) R.color.baba_warning_text else R.color.baba_text_secondary
-                )
-            )
+            val colorRes = when {
+                usingStreamKey -> R.color.baba_accent_text
+                needsReconnect -> R.color.baba_warning_text
+                else -> R.color.baba_text_secondary
+            }
+            view.setTextColor(ContextCompat.getColor(context, colorRes))
             view.visibility = View.VISIBLE
         }
     }
@@ -181,9 +196,10 @@ object YouTubeChannelSheet {
         channelHandle: String,
         thumbnailUrl: String,
         needsReconnect: Boolean,
+        usingStreamKey: Boolean = false,
         mainHandler: Handler,
         onSwitchChannel: () -> Unit,
-        onUseStreamKey: () -> Unit,
+        onToggleStreamKey: () -> Unit,
         onSignOut: () -> Unit,
         onDismissed: () -> Unit = {}
     ): BottomSheetDialog {
@@ -191,7 +207,16 @@ object YouTubeChannelSheet {
         sheetBinding.sheetYtChannelTitle.text = channelTitle.ifBlank {
             context.getString(R.string.capture_yt_channel_fallback)
         }
-        bindSubtitle(context, sheetBinding.sheetYtChannelSubtitle, channelHandle, needsReconnect)
+        bindSubtitle(
+            context = context,
+            view = sheetBinding.sheetYtChannelSubtitle,
+            handle = channelHandle,
+            needsReconnect = needsReconnect,
+            usingStreamKey = usingStreamKey
+        )
+        sheetBinding.textYtStreamKeyAction.setText(
+            if (usingStreamKey) R.string.yt_sheet_use_channel_title else R.string.yt_sheet_use_key_title
+        )
         bindAvatar(
             context = context,
             avatarView = sheetBinding.sheetYtAvatar,
@@ -240,7 +265,7 @@ object YouTubeChannelSheet {
             if (actionHandled) return@setOnClickListener
             actionHandled = true
             dialog.dismiss()
-            onUseStreamKey()
+            onToggleStreamKey()
         }
         sheetBinding.rowYtSignOut.setOnClickListener {
             if (actionHandled) return@setOnClickListener

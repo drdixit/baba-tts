@@ -11,6 +11,7 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.babatts.overlay.capture.youtube.YouTubeLiveApi
 
 /**
@@ -46,6 +47,7 @@ object ScreenCaptureManager {
     private const val PREF_YT_BROADCAST_TITLE = "capture_yt_broadcast_title"
     private const val PREF_YT_BROADCAST_CATEGORY = "capture_yt_broadcast_category"
     private const val PREF_SAVE_COPY = "capture_save_copy"
+    private const val PREF_USE_STREAM_KEY = "capture_use_stream_key"
     private const val PREF_YT_BROADCAST_PRIVACY = "capture_yt_broadcast_privacy"
 
     fun isSupportedApi(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -282,6 +284,35 @@ object ScreenCaptureManager {
 
     fun saveCameraFacing(context: Context, facing: CameraFacing) {
         getPrefs(context).edit().putString(PREF_CAMERA_FACING, facing.prefValue).apply()
+    }
+
+    internal fun resolveUseStreamKey(
+        explicitPref: Boolean?,
+        isSignedIn: Boolean,
+        hasStreamKey: Boolean
+    ): Boolean = explicitPref ?: (!isSignedIn && hasStreamKey)
+
+    internal fun shouldStreamWithSignedInChannel(
+        useStreamKey: Boolean,
+        isSignedIn: Boolean
+    ): Boolean = !useStreamKey && isSignedIn
+
+    fun loadUseStreamKey(context: Context): Boolean {
+        val prefs = getPrefs(context)
+        val explicit = if (prefs.contains(PREF_USE_STREAM_KEY)) {
+            prefs.getBoolean(PREF_USE_STREAM_KEY, false)
+        } else {
+            null
+        }
+        return resolveUseStreamKey(
+            explicitPref = explicit,
+            isSignedIn = isYouTubeSignedIn(context),
+            hasStreamKey = loadStreamKey(context).isNotBlank()
+        )
+    }
+
+    fun saveUseStreamKey(context: Context, enabled: Boolean) {
+        getPrefs(context).edit { putBoolean(PREF_USE_STREAM_KEY, enabled) }
     }
 
     fun isYouTubeSignedIn(context: Context): Boolean {

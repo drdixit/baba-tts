@@ -198,6 +198,7 @@
     <string name="capture_status_starting">Getting ready…</string>
     <string name="capture_status_creating_broadcast">Creating YouTube broadcast…</string>
     <string name="capture_yt_status_reconnect">Sign in again</string>
+    <string name="capture_yt_status_stream_key">Using stream key</string>
     <string name="capture_yt_channel_fallback">YouTube channel</string>
     <string name="btn_yt_sign_in">Sign in with YouTube</string>
     <string name="btn_yt_switch_channel">Switch</string>
@@ -205,6 +206,7 @@
     <string name="yt_browser_picker_title">Open with browser</string>
     <string name="yt_sheet_switch_title">Switch channel or Gmail</string>
     <string name="yt_sheet_use_key_title">Use stream key</string>
+    <string name="yt_sheet_use_channel_title">Use connected channel</string>
     <string name="yt_sheet_sign_out_title">Sign out</string>
     <string name="yt_clear_login_done">YouTube login cleared.</string>
     <string name="yt_clear_busy">Stop recording or wait for YouTube setup to finish first.</string>
@@ -359,6 +361,16 @@
     <string name="helper_save_copy">Records the stream to Movies/BabaTTS.</string>
     <string name="btn_use_stream_key">Use a stream key instead</string>
     <string name="btn_use_sign_in">Use YouTube sign-in instead</string>
+    <string name="btn_use_connected_channel">Use connected channel instead</string>
+    <string name="stream_key_chat_off">Read live chat aloud is off. Turn it on below (and add a channel if needed) to hear chat.</string>
+    <string name="stream_key_chat_configured">Live chat reads: %1$s</string>
+    <string name="stream_key_chat_pending">Tap Connect chat in Read live chat aloud below to read from %1$s.</string>
+    <string name="stream_key_chat_signed_in">Live chat reads your signed-in channel (%1$s).</string>
+    <string name="stream_key_chat_missing">Stream keys don\'t include your channel name. Add your @handle or Channel ID in Read live chat aloud below.</string>
+    <string name="btn_stream_key_chat_set">Add channel</string>
+    <string name="btn_stream_key_chat_change">Change</string>
+    <string name="btn_stream_key_chat_review">Review</string>
+    <string name="btn_stream_key_chat_setup">Chat setup</string>
     <string name="label_live_controls">Sound</string>
     <string name="label_read_chat">Read live chat aloud</string>
     <string name="btn_yt_more">Chat options</string>

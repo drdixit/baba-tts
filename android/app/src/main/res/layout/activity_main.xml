@@ -743,6 +743,54 @@
                                         android:textSize="13sp" />
                                 </com.google.android.material.textfield.TextInputLayout>
 
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/layout_stream_key_chat_note"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:visibility="gone"
+                                app:cardBackgroundColor="@color/baba_surface_inset"
+                                app:cardCornerRadius="12dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal"
+                                    android:paddingStart="12dp"
+                                    android:paddingTop="6dp"
+                                    android:paddingEnd="6dp"
+                                    android:paddingBottom="6dp">
+
+                                    <TextView
+                                        android:id="@+id/text_stream_key_chat_note"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:textColor="@color/baba_text_secondary"
+                                        android:textSize="12sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_stream_key_chat_action"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="6dp"
+                                        android:insetTop="0dp"
+                                        android:insetBottom="0dp"
+                                        android:minWidth="48dp"
+                                        android:minHeight="48dp"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:text="@string/btn_stream_key_chat_set"
+                                        android:textColor="@color/baba_accent_text"
+                                        android:textSize="12sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </com.google.android.material.card.MaterialCardView>
+
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btn_capture_key_toggle"
                                 style="@style/Widget.Material3.Button.TextButton"

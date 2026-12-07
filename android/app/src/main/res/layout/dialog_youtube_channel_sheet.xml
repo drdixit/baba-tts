@@ -156,6 +156,7 @@
                 app:tint="@color/baba_text_secondary" />
 
             <TextView
+                android:id="@+id/text_yt_stream_key_action"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="14dp"

@@ -1,9 +1,12 @@
 package com.babatts.overlay
 
+import com.babatts.overlay.capture.ScreenCaptureManager
 import com.babatts.overlay.capture.youtube.BrowserLauncher
 import com.babatts.overlay.capture.youtube.BrowserLauncher.BrowserCandidate
 import com.babatts.overlay.capture.youtube.YouTubeAuthHelper
 import com.babatts.overlay.capture.youtube.YouTubeOAuth
+import com.babatts.overlay.ui.MainActivity
+import com.babatts.overlay.ui.MainActivity.Companion.StreamKeyChatState
 import com.babatts.overlay.ui.YouTubeChannelSheet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -175,10 +178,96 @@ class YouTubeAuthHelperTest {
     }
 
     @Test
-    fun channelSubtitleFormatsHandleAndReconnectCleanly() {
+    fun channelSubtitleFormatsHandleReconnectAndStreamKeyCleanly() {
         assertEquals("Sign in again", YouTubeChannelSheet.formatSubtitle("@babaji", needsReconnect = true, "Sign in again"))
         assertEquals("@babaji", YouTubeChannelSheet.formatSubtitle(" @babaji ", needsReconnect = false, "Sign in again"))
         assertEquals("", YouTubeChannelSheet.formatSubtitle("   ", needsReconnect = false, "Sign in again"))
+        assertEquals(
+            "Using stream key",
+            YouTubeChannelSheet.formatSubtitle(
+                handle = "@babaji",
+                needsReconnect = true,
+                reconnectLabel = "Sign in again",
+                usingStreamKey = true,
+                streamKeyLabel = "Using stream key"
+            )
+        )
+    }
+
+    @Test
+    fun streamKeyModeRemainsIndependentFromYouTubeSignIn() {
+        assertTrue(ScreenCaptureManager.resolveUseStreamKey(explicitPref = true, isSignedIn = true, hasStreamKey = false))
+        assertFalse(ScreenCaptureManager.resolveUseStreamKey(explicitPref = false, isSignedIn = false, hasStreamKey = true))
+        assertTrue(ScreenCaptureManager.resolveUseStreamKey(explicitPref = null, isSignedIn = false, hasStreamKey = true))
+        assertFalse(ScreenCaptureManager.resolveUseStreamKey(explicitPref = null, isSignedIn = true, hasStreamKey = true))
+
+        assertTrue(ScreenCaptureManager.shouldStreamWithSignedInChannel(useStreamKey = false, isSignedIn = true))
+        assertFalse(ScreenCaptureManager.shouldStreamWithSignedInChannel(useStreamKey = true, isSignedIn = true))
+        assertFalse(ScreenCaptureManager.shouldStreamWithSignedInChannel(useStreamKey = false, isSignedIn = false))
+    }
+
+    @Test
+    fun streamKeyChatHintHandlesOffDraftReplaceSavedSignedInAndMissing() {
+        assertEquals(
+            StreamKeyChatState.CHAT_OFF,
+            MainActivity.resolveStreamKeyChatHint(
+                chatEnabled = false,
+                savedChannelInput = "@saved",
+                draftChannelInput = "@draft",
+                signedIn = true,
+                ownChannelTitle = "My Channel"
+            ).state
+        )
+
+        val replacingDraft = MainActivity.resolveStreamKeyChatHint(
+            chatEnabled = true,
+            savedChannelInput = "@old",
+            draftChannelInput = " @new ",
+            signedIn = true,
+            ownChannelTitle = "My Channel"
+        )
+        assertEquals(StreamKeyChatState.DRAFT_PENDING, replacingDraft.state)
+        assertEquals("@new", replacingDraft.arg)
+
+        val saved = MainActivity.resolveStreamKeyChatHint(
+            chatEnabled = true,
+            savedChannelInput = "@saved",
+            draftChannelInput = "@saved",
+            signedIn = true,
+            ownChannelTitle = "My Channel"
+        )
+        assertEquals(StreamKeyChatState.SAVED_CUSTOM, saved.state)
+        assertEquals("@saved", saved.arg)
+
+        // Signed-out saved channel and blank/unapplied draft stay anchored on SAVED_CUSTOM.
+        val signedOutSaved = MainActivity.resolveStreamKeyChatHint(
+            chatEnabled = true,
+            savedChannelInput = "@guest",
+            draftChannelInput = "",
+            signedIn = false,
+            ownChannelTitle = ""
+        )
+        assertEquals(StreamKeyChatState.SAVED_CUSTOM, signedOutSaved.state)
+        assertEquals("@guest", signedOutSaved.arg)
+
+        val own = MainActivity.resolveStreamKeyChatHint(
+            chatEnabled = true,
+            savedChannelInput = "",
+            draftChannelInput = "",
+            signedIn = true,
+            ownChannelTitle = "Baba Live"
+        )
+        assertEquals(StreamKeyChatState.SIGNED_IN_CHANNEL, own.state)
+        assertEquals("Baba Live", own.arg)
+
+        val missing = MainActivity.resolveStreamKeyChatHint(
+            chatEnabled = true,
+            savedChannelInput = "",
+            draftChannelInput = "",
+            signedIn = false,
+            ownChannelTitle = ""
+        )
+        assertEquals(StreamKeyChatState.MISSING_CHANNEL, missing.state)
     }
 
     @Test
