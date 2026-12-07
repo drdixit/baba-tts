@@ -36,8 +36,10 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Android release signing key and passwords: never commit or push (see AGENTS.md)
-android/keys/
+# Signing keys & binary artifacts (Android app now lives in drdixit/baba-tts-android)
+*.jks
+*.keystore
+keystore.properties
 
 # Agent tooling
 .agents/

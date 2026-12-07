@@ -6,6 +6,8 @@
 
 Baba TTS reads live chat aloud from YouTube, Facebook, and Instagram during your streams. It runs locally on Windows, with moderation tools, numpad hotkeys, and OBS browser overlays.
 
+> **Looking for mobile?** The companion Android app now lives at [drdixit/baba-tts-android](https://github.com/drdixit/baba-tts-android).
+
 ---
 
 ## Bring Your Own Token

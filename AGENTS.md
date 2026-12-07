@@ -28,31 +28,9 @@
 
 ---
 
-## 4. Android App Isolation (MANDATORY)
+## 4. Build & Distribution
 
-> [!IMPORTANT]
-> **The Android app lives strictly inside `android/`. Never mix it with the desktop (Rust/Tauri + React) project.**
-> - All Android source, resources, Gradle files, tests, docs, and build outputs (APKs, AABs) stay under `android/`. Never place Android files (e.g. `app-release.apk`) at the repo root or in `src/`, `frontend/`, `assets/`, `dist/`, `scripts/`, or `installer/`.
-> - The desktop project must not reference, import, or build anything from `android/`, and the Android project must not reference files outside `android/` (no shared source sets, relative `../` paths, or symlinks into the desktop tree).
-> - Keep changes scoped: a task about the Android app touches only `android/` (plus this file when rules change); a desktop task never edits `android/`. Don't combine both in one commit unless the user explicitly asks.
-> - Android-specific rules, versions, and docs belong in `android/README.md`, not in the desktop README or Cargo/npm configs.
-
----
-
-## 5. Signing Keys & Secrets (MANDATORY)
-
-> [!IMPORTANT]
-> **The Android release signing key lives in `android/keys/` and must never be committed, pushed, uploaded or shared.**
-> - `android/keys/` holds `baba-tts-release.jks` and `keystore.properties` (passwords). It is git-ignored in both `.gitignore` and `android/.gitignore`; never remove those ignore rules, never `git add -f` anything inside it, and never move the key to a tracked path.
-> - Before every commit or push, check that nothing from `android/keys/`, no `*.jks` / `*.keystore` and no `keystore.properties` is staged (`git status`, `git diff --cached --name-only`). If one is, unstage it and tell the user.
-> - Never print the passwords or the key in chat, logs, commit messages, release notes, issues, PRs or delegate/subagent tasks. Only the certificate fingerprints (SHA-1 / SHA-256) are public and may be shared.
-> - Never attach the key to a GitHub release or any other upload. Releases carry only the APK and `SHA256SUMS.txt`.
-> - Never create, replace or rotate the key unless the user explicitly asks: every installed copy depends on it for updates.
-
----
-
-## 6. Build & Distribution
-
+- **Desktop Only:** The Android companion app lives in its own repository (`drdixit/baba-tts-android`); do not add mobile code, builds, or signing keys to this repository.
 - **Windows Cross-Compilation:** Built using `cargo-xwin` targeting `x86_64-pc-windows-msvc`.
 - **Portable Distribution Archive:** Packaged in `dist/baba-tts-portable.zip` containing:
   - `baba-tts.exe`
