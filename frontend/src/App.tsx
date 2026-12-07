@@ -71,9 +71,9 @@ function DesktopApp() {
     return parseInt(window.location.port, 10) || 7060;
   });
 
-  const activeMessage = messages.find(
-    (m) => m.status === 'speaking' || m.status === 'processing'
-  );
+  const activeMessage =
+    messages.find((m) => m.status === 'speaking') ??
+    messages.find((m) => m.status === 'processing');
 
   const queuedMessageCount = messages.filter((m) => m.status === 'queued').length;
 

@@ -135,15 +135,28 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({ message, currentAu
             </div>
 
             <div className="flex flex-col flex-1 min-w-0 z-10">
-              <div className="flex items-center gap-1.5 mb-1">
+              <div className="flex items-center gap-2 mb-1">
                 {renderPlatformBadge(message.platform)}
                 <span
-                  className={`block min-w-0 ${variant === 'inline' ? 'truncate text-xs font-semibold tracking-normal' : 'text-3xl font-black uppercase tracking-widest'} transition-all duration-200 ${isAuthorSpeaking ? 'opacity-100 scale-105 origin-left' : 'opacity-90'}`}
+                  className={`min-w-0 transition-all duration-200 origin-left ${
+                    variant === 'inline'
+                      ? `block truncate text-xs font-semibold tracking-normal ${isAuthorSpeaking ? 'opacity-100 scale-105' : 'opacity-90'}`
+                      : `inline-block max-w-full break-words px-2.5 py-0.5 rounded-lg text-3xl font-black uppercase tracking-widest ${
+                          isAuthorSpeaking ? 'opacity-100 scale-105 shadow-md' : 'opacity-90 scale-100'
+                        }`
+                  }`}
                   title={variant === 'inline' ? message.authorName : undefined}
-                  style={{
-                    color: authorColor,
-                    textShadow: variant === 'inline' ? 'none' : '0 2px 4px rgba(0,0,0,0.8), 0 0 4px rgba(0,0,0,0.9), 0 0 1px rgba(0,0,0,1)'
-                  }}
+                  style={
+                    variant === 'inline'
+                      ? { color: authorColor, textShadow: 'none' }
+                      : isAuthorSpeaking
+                        ? { backgroundColor: authorColor, color: '#000000', textShadow: 'none' }
+                        : {
+                            backgroundColor: 'transparent',
+                            color: authorColor,
+                            textShadow: '0 2px 4px rgba(0,0,0,0.8), 0 0 4px rgba(0,0,0,0.9), 0 0 1px rgba(0,0,0,1)',
+                          }
+                  }
                 >
                   {message.authorName}
                 </span>

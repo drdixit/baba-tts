@@ -862,12 +862,44 @@ async fn static_handler(uri: Uri) -> impl IntoResponse {
     match Asset::get(&path) {
         Some(content) => {
             let mime = mime_guess::from_path(&path).first_or_octet_stream();
-            ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response()
+            if path == "index.html" || mime.as_ref().starts_with("text/html") {
+                (
+                    [
+                        (header::CONTENT_TYPE, mime.as_ref()),
+                        (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+                        (header::PRAGMA, "no-cache"),
+                    ],
+                    content.data,
+                )
+                    .into_response()
+            } else if path.starts_with("assets/") {
+                (
+                    [
+                        (header::CONTENT_TYPE, mime.as_ref()),
+                        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                    ],
+                    content.data,
+                )
+                    .into_response()
+            } else {
+                ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response()
+            }
         }
         None => {
-            // SPA fallback: return index.html for non-asset routes
+            if path.starts_with("assets/") {
+                return (StatusCode::NOT_FOUND, "404 Not Found").into_response();
+            }
+            // SPA fallback: return index.html for non-asset routes without caching
             if let Some(index) = Asset::get("index.html") {
-                ([(header::CONTENT_TYPE, "text/html")], index.data).into_response()
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/html"),
+                        (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+                        (header::PRAGMA, "no-cache"),
+                    ],
+                    index.data,
+                )
+                    .into_response()
             } else {
                 (StatusCode::NOT_FOUND, "404 Not Found").into_response()
             }
@@ -900,13 +932,79 @@ mod tests {
         };
         let app = create_router(state);
 
-        // Test GET /
-        let response = app
+        // Test GET / and OBS overlay + SPA fallback routes serve index.html with no-store headers
+        for route in &["/", "/chat", "/overlay", "/popup", "/settings", "/dock", "/nonexistent-spa-route"] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(*route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let content_type = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .expect("content-type header should be present")
+                .to_str()
+                .unwrap();
+            assert!(
+                content_type.starts_with("text/html"),
+                "expected text/html for {}, got {}",
+                route,
+                content_type
+            );
+            let cache_control = response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("cache-control header should be present on HTML routes")
+                .to_str()
+                .unwrap();
+            assert_eq!(cache_control, "no-store, no-cache, must-revalidate");
+            let pragma = response
+                .headers()
+                .get(header::PRAGMA)
+                .expect("pragma header should be present on HTML routes")
+                .to_str()
+                .unwrap();
+            assert_eq!(pragma, "no-cache");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let html_str = String::from_utf8_lossy(&body);
+            assert!(
+                html_str.contains("<html") || html_str.contains("<!DOCTYPE") || html_str.contains("<!doctype"),
+                "expected HTML index content for {}, got: {}",
+                route,
+                html_str
+            );
+        }
+
+        // Test hashed embedded asset returns immutable cache header and missing asset returns 404
+        if let Some(asset_path) = Asset::iter().find(|p| p.starts_with("assets/")) {
+            let asset_uri = format!("/{}", asset_path.as_ref());
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(&asset_uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let cache_control = response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("cache-control header should be present on hashed assets")
+                .to_str()
+                .unwrap();
+            assert_eq!(cache_control, "public, max-age=31536000, immutable");
+        }
+
+        let missing_asset_resp = app
             .clone()
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/nonexistent-bundle.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(missing_asset_resp.status(), StatusCode::NOT_FOUND);
 
         // Test GET /api/info
         let response = app
@@ -926,36 +1024,6 @@ mod tests {
         assert_eq!(info_json["obsChatUrl"], "http://127.0.0.1:7060/chat");
         assert_eq!(info_json["obsDockUrl"], "http://127.0.0.1:7060/");
         assert_eq!(info_json["appUrl"], "http://127.0.0.1:7060/");
-
-        // Test OBS overlay and SPA routes serve embedded SPA index.html with 200 OK and text/html
-        for route in &["/chat", "/overlay", "/popup", "/settings", "/dock"] {
-            let response = app
-                .clone()
-                .oneshot(Request::builder().uri(*route).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            let content_type = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .expect("content-type header should be present")
-                .to_str()
-                .unwrap();
-            assert!(
-                content_type.starts_with("text/html"),
-                "expected text/html for {}, got {}",
-                route,
-                content_type
-            );
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let html_str = String::from_utf8_lossy(&body);
-            assert!(
-                html_str.contains("<html") || html_str.contains("<!DOCTYPE") || html_str.contains("<!doctype"),
-                "expected HTML index content for {}, got: {}",
-                route,
-                html_str
-            );
-        }
 
         // Test GET /api/settings
         let response = app

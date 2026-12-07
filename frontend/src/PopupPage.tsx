@@ -7,10 +7,10 @@ export default function PopupPage() {
   // Audio playback is false on OBS Browser Source to avoid echo/duplicates
   const { currentAudioTime } = useAppWebSocket(false);
 
-  // Find currently speaking or processing message
-  const activeMessage = messages.find(
-    (m) => m.status === 'speaking' || m.status === 'processing'
-  );
+  // Find currently speaking or processing message (prefer active speaking over processing)
+  const activeMessage =
+    messages.find((m) => m.status === 'speaking') ??
+    messages.find((m) => m.status === 'processing');
 
   return (
     <div className="h-screen w-screen bg-transparent overflow-hidden relative pointer-events-none select-none">

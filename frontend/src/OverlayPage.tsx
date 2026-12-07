@@ -8,9 +8,9 @@ export default function OverlayPage() {
   const { currentAudioTime } = useAppWebSocket(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const activeMessage = messages.find(
-    (m) => m.status === 'speaking' || m.status === 'processing'
-  );
+  const activeMessage =
+    messages.find((m) => m.status === 'speaking') ??
+    messages.find((m) => m.status === 'processing');
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
